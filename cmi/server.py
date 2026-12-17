@@ -1,7 +1,7 @@
 """Local same-origin app. Each launch gets a single-use entry secret."""
 from pathlib import Path
 from typing import Literal
-import json,os,sys,secrets,threading,tempfile,webbrowser,socket,time
+import json,os,sys,secrets,threading,tempfile,webbrowser,socket,time,subprocess,re
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import Response,JSONResponse,FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,6 +15,7 @@ from .mcp import query
 from .updates import Updater
 from .assistant import CODEX_EFFORT,codex_explanation,intent
 from .insights import describe
+from .ai_settings import Session, Connection, inspect_connection, api_explanation
 
 class Strict(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
@@ -46,6 +47,9 @@ class Context(Strict):
 class Question(Strict):
     context:Context|None=None
     codex:bool=False
+    openai:bool=False
+    api_consent:bool=False
+    ai_revision:int|None=None
     local_model:bool=False
     text:str=Field(min_length=1,max_length=300)
     run:str
@@ -72,9 +76,7 @@ def create(root,origin,secret):
     suggestions={}
     live=threading.Lock()
     job_lock=threading.Lock()
-    local_port=os.getenv('CMI_LOCAL_PORT')
-    local_model=os.getenv('CMI_LOCAL_MODEL')
-    budget=[max(0,min(10,int(os.getenv('CMI_LIVE_REQUESTS','0'))))]
+    ai=Session()
     @api.middleware('http')
     async def safe(req:Request,call_next):
         if req.headers.get('host')!=origin.split('//')[1] or req.headers.get('origin',origin)!=origin:
@@ -112,7 +114,27 @@ def create(root,origin,secret):
                     resumable=[p for (r,p),sid in list(sessions.items()) if r==run and sid],
                     cached=[p+'/'+t for r,p,t in list(suggestions) if r==run],
                     connections=[s for s in ['rest','sqlite'] if os.getenv('CMI_'+s.upper())],
-                    live=budget[0],local_model=local_model if local_port else None,providers=MODELS,external=bool(os.getenv('CMI_MCP_COMMAND')))
+                    live=ai.left,ai=ai.public(),local_model=ai.model,providers=MODELS,external=bool(os.getenv('CMI_MCP_COMMAND')))
+
+    @api.post('/api/ai/{operation}')
+    async def connection(operation:Literal['check','configure'],request:Request):
+        # Parse here so validation errors never echo a submitted credential.
+        from starlette.concurrency import run_in_threadpool
+        try:
+            spec=Connection.model_validate_json(await request.body())
+        except ValueError:
+            return JSONResponse({'detail':'Bağlantı alanlarını ve sınırları kontrol edin.'},422)
+        check(live.acquire(False),'Devam eden model isteğini bekleyin.')
+        try:
+            spec.validate_fields(ai)
+            if spec.provider=='openai':
+                check(ai.ceiling>0,'Dış istekler başlatma ayarıyla kapalı.')
+            if operation=='check':
+                return dict(message=await run_in_threadpool(inspect_connection,spec))
+            await run_in_threadpool(ai.apply,spec)
+            return dict(ai=ai.public(),live=ai.left,local_model=ai.model)
+        finally:live.release()
+
     def update_action(name,action):
         run=ws.current()['run']
         try:
@@ -171,31 +193,53 @@ def create(root,origin,secret):
     def ask(x:Question):
         s=ws.current()
         check(x.run==s['run'],'Eski sürüm')
-        check(not (x.local_model and x.codex),'Tek bir model seçin')
+        check(sum([x.local_model,x.codex,x.openai])<=1,'Tek bir model seçin')
+        check(not re.search(r'(?:sk-|ghp_|bearer\s)[A-Za-z0-9_-]{10,}',x.text,re.I),
+              'Anahtarınızı sohbete yazmayın. AI Ayarları bölümünü kullanın.')
+        def check_revision():
+            check(x.ai_revision in (None,ai.revision),'AI ayarları değişti. Sayfayı yenileyin.')
+        check_revision()
         classify=x.local_model and intent(x.text)=='clarify'
-        result=describe(s['data'],x.text,x.date,x.run,x.context,x.codex or classify) if x.context else None
+        result=describe(s['data'],x.text,x.date,x.run,x.context,x.codex or x.openai or classify) if x.context else None
         if result and result['action']=='clarify':return result
-        if x.codex:
-            check(result and x.run in ('demo','uci') and budget[0]>0,'Canlı yorum kapalı')
+        if x.codex or x.openai:
+            check(intent(x.text)!='denied','Bu istek izin dışı. Kişisel veri veya komut göndermeyin.')
+            check(result and x.run in ('demo','uci'),'Dış yorum yalnız hazır demo ve UCI analizlerinde açık.')
+            provider='openai' if x.openai else 'codex'
             check(live.acquire(False),'Bekleyin')
             try:
-                check(budget[0]>0,'Canlı yorum kapalı')
-                budget[0]-=1
-                ws.audit('provider',x.run,'codex / explain')
+                check_revision()
+                if x.openai:
+                    check(ai.api and x.api_consent and x.ai_revision==ai.revision,'API ayarını ve ücret onayını kontrol edin.')
+                else:
+                    check(ai.api is None,'ChatGPT bağlantısını AI Ayarları bölümünden etkinleştirin.')
+                ai.charge()
+                ws.audit('provider',x.run,provider+' / explain')
                 try:
-                    focus,result['comment']=codex_explanation(x.text,result['facts'],result['focus'])
+                    args=(x.text,result['facts'],result['focus'])
+                    focus,result['comment']=api_explanation(ai.api,*args) if x.openai else codex_explanation(*args)
+                    result['router']=provider
                     result['message']=result['facts'][focus]
                     result['focus']=focus
                 except Exception as ex:
-                    ws.audit('provider-failed',x.run,'codex / '+type(ex).__name__)
+                    ws.audit('provider-failed',x.run,provider+' / '+type(ex).__name__)
+                    if type(ex)==ValueError and str(ex) in ('Model yorumu denetimi geçemedi','Geçersiz kanıt'):
+                        check(ws.current()['run']==x.run,'Sürüm değişti')
+                        result.pop('facts')
+                        result['warning']='Model yorumu doğrulanamadı. Aşağıda yalnızca hesaplanan sonuç gösteriliyor.'
+                        return result
+                    if isinstance(ex,subprocess.TimeoutExpired):
+                        raise ValueError('Codex zaman aşımına uğradı. İstek tekrarlanmadı.') from None
                     raise
                 check(ws.current()['run']==x.run,'Sürüm değişti')
             finally:live.release()
         if result and x.local_model:
-            check(local_port and local_model and live.acquire(False),'Yerel model hazır değil')
+            check(live.acquire(False),'Devam eden model isteğini bekleyin.')
             try:
+                check_revision()
+                check(ai.port and ai.model,'Yerel model hazır değil.')
                 ws.audit('loopback',x.run,'explain')
-                key=local_tool(x.text,local_port,local_model,explain=True)
+                key=local_tool(x.text,ai.port,ai.model,explain=True)
                 check(ws.current()['run']==x.run,'Sürüm değişti')
                 if key in result['facts']:
                     result['focus']=key
@@ -210,10 +254,12 @@ def create(root,origin,secret):
             return result
         proposal=None
         if x.local_model:
-            check(local_port and local_model and live.acquire(False),'Yerel model hazır değil')
+            check(live.acquire(False),'Devam eden model isteğini bekleyin.')
             try:
+                check_revision()
+                check(ai.port and ai.model,'Yerel model hazır değil.')
                 ws.audit('loopback',x.run,'propose')
-                proposal=local_tool(x.text,local_port,local_model)
+                proposal=local_tool(x.text,ai.port,ai.model)
             finally:live.release()
         a=answer(s['data'],x.text,x.date,x.run,proposal)
         ws.audit('local',x.run,a['action'])
@@ -231,10 +277,10 @@ def create(root,origin,secret):
                 ws.audit('cache',run,x.provider)
                 return dict(**suggestions[key],cached=True)
             check(not x.cached_only,'Önbellek artık geçerli değil')
-            check(budget[0]>0,'Dış çağrı kapalı')
+            check(ai.left>0,'Dış çağrı kapalı')
             old=sessions.get((run,x.provider)) if x.resume else None
             if x.resume:check(x.provider in ('deepseek','ember') and old,'Uygun oturum yok')
-            budget[0]-=1
+            ai.charge()
             ws.audit('provider',run,x.provider)
             t=time.monotonic()
             try:

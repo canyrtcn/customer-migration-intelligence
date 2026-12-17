@@ -39,6 +39,8 @@ def answer(data,text,date,run,proposal=None):
     z=re.search(r'\b([0-9]{1,3})\s*gun',t)
     days=int(z[1]) if z and a=='experiment' else None
     if a=='denied':return dict(action=a,message='Bu işlem izinli değil.',days=None,evidence=f'{run} / {date} / {a}')
+    if re.fullmatch(r'(merhaba|selam|hey|hi|hello|test|burada misin|calisiyor musun|ne yapabilirsin)[ ?!.]*', t.strip()):
+        return dict(action='explain',message='Buradayım. Seçtiğiniz analizi açıklayabilir, satırları karşılaştırabilir veya bir işlem önerebilirim. “Bu analizi açıkla” ile başlayabilirsiniz.')
     if proposal:
         check(proposal in ACTIONS+['clarify'] and a in ('clarify',proposal),'Komut ve öneri farklı')
         a=proposal
@@ -54,7 +56,7 @@ def answer(data,text,date,run,proposal=None):
     code=''.join(flow.groups()).upper() if flow and a in ('matrix','flow') else ''
     messages={
     'denied':'Bu işlem izinli değil. Yalnızca toplu ve yetkili işlemler kullanılabilir.',
-    'clarify':'Dönemi üstten seçin. Tek bir ölçü veya işlem belirtin.',
+    'clarify':'Bu soruyu seçili analizle eşleştiremedim. Bir hücre seçip “Bu analizi açıkla” yazın veya bağlantıyı AI Ayarları bölümünden kontrol edin.',
     'history':'İşlem kaydını açın. Önceki bir sürüme dönmek için o sürümü seçin.',
     'export':'Sabit sürümün 8 toplu tablosunu ve dosya özetlerini inceleyip indirin.',
     'save':'Bu görünümü kaydetmek için sürümü ve filtreleri kontrol edin.',
@@ -121,15 +123,26 @@ CHART_TASKS = {
     'model evaluation': ('Forecast accuracy by holdout month and method.', {'models'}),
 }
 
+def codex_environment(wd):
+    env={k:v for k,v in os.environ.items() if not k.upper().endswith(('_KEY','_TOKEN','_SECRET')) and not k.upper().startswith('CMI_')}
+    env['PWD']=wd
+    return env
+
+
+def check_codex_login(client,wd,env):
+    status=subprocess.run([client,'login','status'],cwd=wd,env=env,input='',capture_output=True,
+                          text=True,encoding='utf8',errors='replace',timeout=8)
+    check(status.returncode==0 and 'logged in using chatgpt' in (status.stdout+status.stderr).lower(),
+          'ChatGPT oturumu bulunamadı. Terminalde codex login çalıştırın.')
+
+
 def codex_request(client, wd, env, schema, instructions, task):
     """ChatGPT subscription only. Fail closed on login, tool use or an unusable answer."""
     def run(args, message=''):
         return subprocess.run([client,*args],cwd=wd,env=env,input=message,capture_output=True,
                               text=True,encoding='utf8',errors='replace',timeout=55)
 
-    login = run(['login','status'])
-    check(login.returncode == 0 and 'logged in using chatgpt' in
-          (login.stdout + login.stderr).lower(), 'ChatGPT ile Codex oturumu gerekli')
+    check_codex_login(client,wd,env)
     root = Path(wd)
     (root/'chart.json').write_text(json.dumps(schema),encoding='utf8')
     (root/'task.txt').write_text(instructions,encoding='utf8')
@@ -158,7 +171,7 @@ def codex_chart(client,topic,wd,env):
           and reply['view'] in allowed,'Grafik seçilen konuya uygun değil')
     return reply['view']
 
-def codex_explanation(question, facts, focus):
+def explanation_prompt(question, facts, focus):
     """Public aggregates only. The model cannot supply any displayed metric or action."""
     check(intent(question)!='denied' and not re.search(r'[@\\/]|\d{7,}|(?:sk-|ghp_|bearer\s)',question,re.I),
           'Özel bilgi veya izin dışı komut')
@@ -169,15 +182,23 @@ def codex_explanation(question, facts, focus):
         'Facts are displayed separately. No digits, URLs, calculations, commands, invented causes or decisions. '
         'If unsupported say what is missing. No markdown.')
     task=json.dumps(dict(question=question,focus=focus,facts=facts),ensure_ascii=False)
-    with tempfile.TemporaryDirectory() as wd:
-        env={k:v for k,v in os.environ.items() if not k.upper().endswith(('_KEY','_TOKEN','_SECRET')) and not k.startswith('CMI_')}
-        env['PWD']=wd
-        reply=codex_request(exe('codex'),wd,env,schema,instructions,task)
-    check(type(reply)==dict and set(reply)=={'fact','comment'} and reply['fact'] in facts,'Geçersiz kanıt')
+    return schema,instructions,task
+
+
+def validate_explanation(reply,facts):
+    check(type(reply)==dict and set(reply)=={'fact','comment'} and isinstance(reply['fact'],str) and reply['fact'] in facts,'Geçersiz kanıt')
     comment=reply['comment']
     check(type(comment)==str and 0<len(comment.strip())<=550 and not re.search(r'\d|https?|[<>%]',comment,re.I),
           'Model yorumu denetimi geçemedi')
     return reply['fact'],comment.strip()
+
+def codex_explanation(question, facts, focus):
+    schema,instructions,task=explanation_prompt(question,facts,focus)
+    with tempfile.TemporaryDirectory() as wd:
+        env=codex_environment(wd)
+        reply=codex_request(exe('codex'),wd,env,schema,instructions,task)
+    return validate_explanation(reply,facts)
+
 
 def design(provider,topic,session=None):
     """Explicit CLI-only coding task. No row, user prompt or auth secret enters the request."""
@@ -235,15 +256,22 @@ def local_tool(text,port,model,transport=None,*,explain=False):
     body=dict(model=model,tools=[tool],tool_choice='required',max_tokens=64,temperature=0,
               messages=[{'role':'system','content':instructions},
                         {'role':'user','content':text}])
-    with httpx.Client(trust_env=False,timeout=15,transport=transport) as client:
-        with client.stream('POST',f'http://127.0.0.1:{int(port)}/v1/chat/completions',json=body) as response:
-            check(response.status_code==200,'Yerel model hatası')
-            buf=bytearray()
-            for chunk in response.iter_bytes(8192):
-                buf.extend(chunk)
-                check(len(buf)<=65536,'Model yanıt boyutu')
-    calls=json.loads(buf)['choices'][0]['message']['tool_calls']
-    check(len(calls)==1 and calls[0]['function']['name']=='propose','Araç yetkisi')
-    args=json.loads(calls[0]['function']['arguments'])
+    try:
+        with httpx.Client(trust_env=False,timeout=15,transport=transport) as client:
+            with client.stream('POST',f'http://127.0.0.1:{int(port)}/v1/chat/completions',json=body) as response:
+                check(response.status_code==200,'Yerel sunucu isteği reddetti. Model ve portu kontrol edin.')
+                buf=bytearray()
+                for chunk in response.iter_bytes(8192):
+                    buf.extend(chunk)
+                    check(len(buf)<=65536,'Model yanıt boyutu')
+        calls=json.loads(buf)['choices'][0]['message']['tool_calls']
+        check(len(calls)==1 and calls[0]['function']['name']=='propose','Araç yetkisi')
+        args=json.loads(calls[0]['function']['arguments'])
+    except httpx.TimeoutException:
+        raise ValueError('Yerel model zaman aşımına uğradı.') from None
+    except httpx.HTTPError:
+        raise ValueError('Yerel modele ulaşılamadı. Sunucuyu ve portu kontrol edin.') from None
+    except (KeyError,TypeError,IndexError,json.JSONDecodeError,UnicodeError):
+        raise ValueError('Yerel model geçerli bir araç çağrısı döndürmedi.') from None
     check(type(args)==dict and list(args)==['action'] and args['action'] in options,'Araç şeması')
     return args['action']

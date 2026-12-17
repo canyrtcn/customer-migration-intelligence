@@ -1,6 +1,7 @@
 <script lang="ts">
 export let name:string
 const paths:Record<string,string>={
+ gear:'M9 5l1-3h4l1 3 2 1 3-.5 2 3.5-2 2v2l2 2-2 3.5-3-.5-2 1-1 3h-4l-1-3-2-1-3 .5L2 15l2-2v-2L2 9l2-3.5 3 .5z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z',
  settings:'M3 6h4m4 0h10M3 12h11m4 0h3M3 18h6m4 0h8M7 4h4v4H7zM14 10h4v4h-4zM9 16h4v4H9z',
  updates:'M3 12a9 9 0 1 1 2.64 6.36M3 6v6h6m3-5v10m-4-4 4 4 4-4',
  flow:'M3 3v18M21 3v18M3 6c8 0 10 10 18 10M3 17c7 0 11-12 18-12',
