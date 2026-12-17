@@ -29,7 +29,8 @@ def demo():
 def policy(r,f,m,cut,active=45):
     return 'D' if r>90 else 'C' if r>active else 'H' if f>=cut[0] and m>=cut[1] else 'A'
 
-def panel(source,start,end,active=45,gaps=()):
+def panel(source,start,end,active=45,gaps=(),percentile=75):
+    check(type(percentile) is int and 60<=percentile<=90,'Yüzdelik (60–90)')
     check(32<=active<=59 and start<end and (end-start).days<=3660,'Kapsam / aktif gün (32–59)')
     c=db()
     try:
@@ -75,7 +76,7 @@ def panel(source,start,end,active=45,gaps=()):
         check(ok,'Tam kesit yok')
         sub=[x for x in rows if x[0]==ok[0] and x[2]<=active]
         def q(i):
-            return sorted(x[i] for x in sub)[(3*len(sub)-1)//4] if sub else 0
+            return sorted(x[i] for x in sub)[(percentile*len(sub)-1)//100] if sub else 0
         cut=max(2,q(3)),q(4)
         if cut[1]<=0: cut=10**9,0
         hist={t:{} for t in dates}
@@ -92,7 +93,7 @@ def panel(source,start,end,active=45,gaps=()):
             f,m,n=row
             if f>=start and month(m)<=end and complete(f,month(m)) and not late:
                 cohorts.append([str(f),str(m),n])
-        return hist,dict(active=active,f=cut[0] if cut[0]<10**9 else None,m=cut[1],fit=str(ok[0]),late=late,
+        return hist,dict(active=active,percentile=percentile,f=cut[0] if cut[0]<10**9 else None,m=cut[1],fit=str(ok[0]),late=late,
                          start=str(start),end=str(end),gaps=[[str(a),str(b)] for a,b in gaps]),cohorts
     finally:
         c.close()
@@ -137,9 +138,11 @@ def summarize(hist,meta,cohorts):
         months.append(snap)
     return dict(months=months,policy=meta,cohorts=cohorts)
 
-def analyze(source,start,end,active=45,gaps=(),experiment=False):
+def analyze(source,start,end,active=45,gaps=(),experiment=False,percentile=75,top_percent=10):
+    check(type(top_percent) is int and top_percent in (5,10,15,20),'Liste yüzdesi')
     from .models import evaluate
-    h,meta,cohorts=panel(source,start,end,active,gaps)
+    h,meta,cohorts=panel(source,start,end,active,gaps,percentile)
+    meta['top_percent']=top_percent
     out=summarize(h,meta,cohorts)
     out['models']=evaluate(h,start,meta) if experiment and not (gaps or meta['late']) else {}
     return out

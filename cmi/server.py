@@ -13,7 +13,8 @@ from .assistant import answer,design,MODELS,local_tool
 from .export import package
 from .mcp import query
 from .updates import Updater
-from .assistant import CODEX_EFFORT
+from .assistant import CODEX_EFFORT,codex_explanation,intent
+from .insights import describe
 
 class Strict(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
@@ -21,6 +22,8 @@ class Plan(Strict):
     kind:Literal['switch','analyze','view']
     target:str=''
     active:int=Field(default=45,ge=32,le=59)
+    percentile:int|None=Field(default=None,ge=60,le=90)
+    top_percent:Literal[5,10,15,20]|None=None
     date:str=''
     view:Literal['flow','matrix','cohort','models','report']='flow'
     selected:str=Field(default='',pattern='^([HACD]{2})?$')
@@ -32,7 +35,17 @@ class Plan(Strict):
 class Approval(Strict):
     id:str
     fingerprint:str
+class Context(Strict):
+    view:Literal['flow','matrix','cohort','models','sources','report']
+    selected:str=Field(default='',pattern='^([HACD]{2})?$')
+    first:str=Field(default='',max_length=10)
+    offset:int=Field(default=1,ge=1,le=12)
+    task:Literal['migration','inactivity']='inactivity'
+    period:str=Field(default='',max_length=10)
+    band:int|None=Field(default=None,ge=0,le=4)
 class Question(Strict):
+    context:Context|None=None
+    codex:bool=False
     local_model:bool=False
     text:str=Field(min_length=1,max_length=300)
     run:str
@@ -158,6 +171,43 @@ def create(root,origin,secret):
     def ask(x:Question):
         s=ws.current()
         check(x.run==s['run'],'Eski sürüm')
+        check(not (x.local_model and x.codex),'Tek bir model seçin')
+        classify=x.local_model and intent(x.text)=='clarify'
+        result=describe(s['data'],x.text,x.date,x.run,x.context,x.codex or classify) if x.context else None
+        if result and result['action']=='clarify':return result
+        if x.codex:
+            check(result and x.run in ('demo','uci') and budget[0]>0,'Canlı yorum kapalı')
+            check(live.acquire(False),'Bekleyin')
+            try:
+                check(budget[0]>0,'Canlı yorum kapalı')
+                budget[0]-=1
+                ws.audit('provider',x.run,'codex / explain')
+                try:
+                    focus,result['comment']=codex_explanation(x.text,result['facts'],result['focus'])
+                    result['message']=result['facts'][focus]
+                    result['focus']=focus
+                except Exception as ex:
+                    ws.audit('provider-failed',x.run,'codex / '+type(ex).__name__)
+                    raise
+                check(ws.current()['run']==x.run,'Sürüm değişti')
+            finally:live.release()
+        if result and x.local_model:
+            check(local_port and local_model and live.acquire(False),'Yerel model hazır değil')
+            try:
+                ws.audit('loopback',x.run,'explain')
+                key=local_tool(x.text,local_port,local_model,explain=True)
+                check(ws.current()['run']==x.run,'Sürüm değişti')
+                if key in result['facts']:
+                    result['focus']=key
+                    result['message']=result['facts'][key]
+                    result['router']='local'
+                elif classify:
+                    return dict(action='clarify',message='Bu soru için seçili analizde uygun bir bulgu bulunamadı.')
+            finally:live.release()
+        if result:
+            result.pop('facts')
+            ws.audit('explain',x.run,x.context.view+' / '+result['focus'])
+            return result
         proposal=None
         if x.local_model:
             check(local_port and local_model and live.acquire(False),'Yerel model hazır değil')
@@ -245,7 +295,21 @@ def main():
     server=LocalServer(uvicorn.Config(app,access_log=False,log_level='warning'))
     if '--watch-stdin' in sys.argv:
         def watch():
-            sys.stdin.buffer.read(1)
+            if os.name=='nt':
+                # A synchronous read on the parent pipe can block DLL loading on Windows.
+                # Poll without holding the pipe open in a blocking read.
+                fd=sys.stdin.fileno()
+                os.set_blocking(fd,False)
+                while True:
+                    try:
+                        os.read(fd,1)
+                        break
+                    except BlockingIOError:
+                        time.sleep(.15)
+                    except BrokenPipeError:
+                        break
+            else:
+                sys.stdin.buffer.read(1)
             server.should_exit=True
         threading.Thread(target=watch,daemon=True).start()
     try:server.run(sockets=[sock])

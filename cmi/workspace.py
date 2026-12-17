@@ -102,6 +102,11 @@ class Workspace:
         if kind=='switch':self.read(spec['target'])
         if kind=='analyze':
             check(type(spec['active'])==int and 32<=spec['active']<=59,'Aktif gün')
+            policy=state['data']['policy']
+            for key,default in [('percentile',75),('top_percent',10)]:
+                if spec.get(key) is None:spec[key]=policy.get(key,default)
+            check(type(spec['percentile']) is int and 60<=spec['percentile']<=90,'Yüzdelik')
+            check(type(spec['top_percent']) is int and spec['top_percent'] in (5,10,15,20),'Liste yüzdesi')
             if state['data']['source']=='uci':
                 check((self.root/'orders.parquet').exists(),'UCI yeniden hesaplama için yerel UCI denetimi gerekli')
         if kind=='view':
@@ -166,7 +171,8 @@ class Workspace:
                             import datetime
                             r[2:4]=[datetime.datetime.fromisoformat(t) for t in r[2:4]]
                     data=analyze(rows,D.fromisoformat(policy['start']),D.fromisoformat(policy['end']),spec['active'],
-                         [(D.fromisoformat(a),D.fromisoformat(b)) for a,b in policy['gaps']],kind=='analyze')
+                         [(D.fromisoformat(a),D.fromisoformat(b)) for a,b in policy['gaps']],kind=='analyze',
+                         percentile=spec.get('percentile') or 75,top_percent=spec.get('top_percent') or 10)
                     if kind=='analyze' and data['models']:data['models']['exploratory']=True
                     check(not stop.is_set(),'İptal')
                     data.update(source=source,quality=q,digest=digest)

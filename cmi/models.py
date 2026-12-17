@@ -50,7 +50,7 @@ def features(x,start):
     return [r]+[int(i==(r-1)//15) for i in range(1,6)]+[log1p(f),copysign(log1p(abs(m)/100),m),
         log1p(age),int(first<month(start))]
 
-def risk(h,fit,dates,start):
+def risk(h,fit,dates,start,top_percent=10):
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import average_precision_score,roc_auc_score
     from sklearn.preprocessing import StandardScaler
@@ -71,7 +71,7 @@ def risk(h,fit,dates,start):
             x,y,users=sample([t])
             if len(y)==0:continue
             p=clf.predict_proba(scale.transform(x[:,sl]))[:,1] if sl else np.full(len(y),Y.mean())
-            k=ceil(len(y)/10)
+            k=ceil(len(y)*top_percent/100)
             # Expected hits when ties at the boundary are broken uniformly at random.
             boundary=np.partition(p,-k)[-k]
             above=p>boundary
@@ -118,8 +118,8 @@ def evaluate(h,start,meta):
     check(all(month(v,i) in h for i in range(12)),'Takvim boşluğu')
     def span(d,n):return [month(d,i) for i in range(n)]
     f=lambda d,n:forecasts(h,d,span(d,n),meta['active'])
-    r=lambda d,n:risk(h,d,span(d,n),start)
+    r=lambda d,n:risk(h,d,span(d,n),start,meta.get('top_percent',10))
     fv,rv=f(v,5),r(v,4)
     return dict(migration=assess(fv,f(t,6),['Stok','Genel'],['Markov','Takvim'],6,4),
                 inactivity=assess(rv,r(t,5),['Oran','R','R bant'],['RFM+'],5,3),
-                validation_start=str(v),test_start=str(t),exploratory=meta['active']!=45)
+                validation_start=str(v),test_start=str(t),exploratory=(meta['active'],meta.get('percentile',75),meta.get('top_percent',10))!=(45,75,10))

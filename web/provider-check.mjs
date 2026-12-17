@@ -41,10 +41,40 @@ try{
  await page.getByRole('button',{name:'Güncellemeler',exact:true}).click()
  assert(await page.getByText('GitHub Releases · Özel depo').isVisible())
  const live=process.env.CMI_CHECK_PRIVATE==='1'
- if(!live)await page.route('**/api/updates/check',route=>route.fulfill({json:{available:false,version:'1.1.0'}}))
+ if(!live)await page.route('**/api/updates/check',route=>route.fulfill({json:{available:false,version:'1.2.0'}}))
  await page.getByRole('button',{name:'Güncellemeleri denetle'}).click()
  await page.getByText('Uygulama güncel.').waitFor({timeout:25000})
  console.log('Codex medium, private updates check',live?'live':'mock')
+ // UI-only stub. Keep the actual server's external request budget at zero.
+ let sent=0
+ await page.route('**/api/state',async route=>{
+   const response=await route.fetch()
+   const state=await response.json()
+   await route.fulfill({json:{...state,live:sent?0:1}})
+ })
+ await page.route('**/api/ask',async route=>{
+   const body=route.request().postDataJSON()
+   assert(body.codex&&!body.local_model&&body.context.view==='cohort')
+   assert(!body.history&&!body.data)
+   sent++
+   await route.fulfill({json:{action:'explain',message:'Örnek bulgu',comment:'Örnek yorum'}})
+ })
+ await page.reload()
+ const click=name=>page.getByRole('button',{name,exact:true}).click()
+ await click('Kohortlar')
+ await click('AI Analiz')
+ const source=page.getByLabel('Yanıt kaynağı')
+ await source.selectOption('codex')
+ page.once('dialog',d=>d.dismiss())
+ await click('Çıkarım yap')
+ assert.equal(sent,0)
+ page.once('dialog',d=>d.accept())
+ await click('Çıkarım yap')
+ await page.getByText('Örnek yorum').waitFor()
+ await page.getByText('ChatGPT nasıl açılır?',{exact:true}).waitFor()
+ await source.locator('option[value="codex"][disabled]').waitFor({state:'attached'})
+ assert.equal(sent,1)
+ assert.equal(await source.inputValue(),'rules')
  assert.deepEqual(errors,[])
  console.log('Chrome release UI: Ember selectable, no automatic live or resume, Claude disabled')
 }finally{

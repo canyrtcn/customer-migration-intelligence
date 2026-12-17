@@ -1,6 +1,7 @@
 <script lang="ts">
 export let name:string
 const paths:Record<string,string>={
+ settings:'M3 6h4m4 0h10M3 12h11m4 0h3M3 18h6m4 0h8M7 4h4v4H7zM14 10h4v4h-4zM9 16h4v4H9z',
  updates:'M3 12a9 9 0 1 1 2.64 6.36M3 6v6h6m3-5v10m-4-4 4 4 4-4',
  flow:'M3 3v18M21 3v18M3 6c8 0 10 10 18 10M3 17c7 0 11-12 18-12',
  matrix:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
