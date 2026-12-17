@@ -3,7 +3,7 @@ import json, os, re, shutil, subprocess, tempfile, unicodedata
 from pathlib import Path
 from .ingest import check, PublicError
 from .analytics import STATES
-MODELS={'codex':'Codex','gemini':'gemini-4-carbon-low',
+MODELS={'codex':'Codex','gemini':'Antigravity',
         'deepseek':'opencode-go/deepseek-v4.1-flash','ember':'opencode-go/muse-ember-1.1',
         'claude':'Claude Code'}
 ACTIONS='stock flow matrix cohort quality report models sources experiment history export save restore methods'.split()
@@ -194,7 +194,7 @@ def codex_chart(client,topic,wd,env,**options):
           and reply['view'] in allowed,'Grafik seçilen konuya uygun değil')
     return reply['view']
 
-def explanation_prompt(question, facts, focus, *, language='tr', history=()):
+def explanation_prompt(question, facts, focus, *, language='tr', history=(), plain=False):
     check(intent(question)!='denied' and not private(question),'Özel bilgi veya izin dışı komut')
     schema={'type':'object','additionalProperties':False,'required':['fact','comment'],
             'properties':{'fact':{'type':'string','enum':list(facts)},'comment':{'type':'string'}}}
@@ -207,6 +207,7 @@ def explanation_prompt(question, facts, focus, *, language='tr', history=()):
         'For analytical questions use two or three short paragraphs unless the user asks for brevity. '
         'The selected fact is displayed verbatim below the answer. '
         'Keep all numeric values in that fact only. No digits, URLs, commands, markdown, unsupported causes or private data.')
+    if plain:instructions+=' Return only the visible caption as plain text.'
     payload=dict(question=question,focus=focus,facts=facts)
     if history:payload['previous']=history
     task=json.dumps(payload,ensure_ascii=False)
@@ -261,7 +262,12 @@ def design(provider,topic,session=None,**options):
             result=call([exe('claude'),'-p','--tools','','--strict-mcp-config',
                          '--no-session-persistence','--disable-slash-commands'],prompt)
         elif provider=='gemini':
-            result=call([exe('agy'),'--sandbox','--mode','plan','--disable-slash-commands','--model',model,'-p',prompt])
+            args=[exe('agy'),'--no-server','--sandbox','--mode','plan','--disable-slash-commands']
+            model=options.get('model')
+            if model:
+                check(valid_model(model),'Grafik modeli kimliğini kontrol edin.')
+                args+=['--model',model]
+            result=call([*args,'-p',prompt])
         else:
             result=codex_chart(exe('codex'),topic,wd,env,**options)
         check(result in ('flow','matrix','cohort','models'),'Şema dışı sonuç')

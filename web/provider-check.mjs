@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url'
 import {mkdtempSync,rmSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
+import {createServer} from 'node:http'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const home=mkdtempSync(join(tmpdir(),'cmi-ember-'))
@@ -18,6 +19,26 @@ const url=new Promise((resolve,reject)=>{
  service.stdout.once('data',s=>resolve(s.toString().trim()))
  service.once('exit',()=>reject(Error('Service unavailable')))
 })
+const fixtureToken='fixture-connection-token'
+const fixture=createServer(async(req,res)=>{
+ const send=value=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(value))}
+ if(req.url==='/events' && req.method==='GET'){
+   if(req.headers.authorization!=='Bearer '+fixtureToken){res.writeHead(401).end();return}
+   send({events:[{event_id:'fixture',customer:'demo',invoice:'order',at:'2024-01-01',kind:'purchase',amount:35,currency:'TRY',available:''}],next:null})
+ }else if(req.url==='/mcp'&&req.method==='POST'){
+   const chunks=[]
+   for await (const chunk of req)chunks.push(chunk)
+   const request=JSON.parse(Buffer.concat(chunks))
+   const {id,method}=request
+   const result=method==='server/discover'?{supportedVersions:['2026-07-28'],capabilities:{tools:{}}}:
+      method==='tools/list'?{tools:[{name:'snapshot',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}}]}:
+      {structuredContent:{stock:[2,3,5,7]}}
+   send({jsonrpc:'2.0',id,result})
+ }else res.writeHead(404).end()
+})
+fixture.listen(0,'127.0.0.1')
+await once(fixture,'listening')
+const fixtureURL='http://127.0.0.1:'+fixture.address().port
 let browser
 try{
  browser=await chromium.launch({channel:'chrome',headless:true})
@@ -32,7 +53,7 @@ try{
  const choose=name=>settings.getByRole('button',{name,exact:true}).click()
  const engine=page.locator('.engine strong')
  const key=settings.getByLabel('API key',{exact:true})
- const model=settings.getByLabel('Model ID',{exact:true})
+ const models=settings.getByLabel('Available models',{exact:true})
  const fakeKey='sk-'+'fakeTestOnly'.repeat(3)
  const lang=page.getByLabel('Language / Dil')
  await page.goto(await url)
@@ -47,7 +68,7 @@ try{
  await click('First seen calculation guide')
  await page.getByText(/first recorded purchase falls/).waitFor()
  await click('Close explanation')
- for(const name of ['Transition matrix','Cohorts','Experiments','Parameters','Data sources','Executive report','Activity log','Updates','Portfolio flow']){
+ for(const name of ['Transition matrix','Cohorts','Experiments','Parameters','Data sources','Integrations','Executive report','Activity log','Updates','Portfolio flow']){
    await click(name)
    await page.locator('main h1').filter({hasText:name}).waitFor()
    assert.doesNotMatch(await page.locator('main').innerText(),/[şŞğĞİıüÜçÇöÖ]/,name)
@@ -55,7 +76,7 @@ try{
  await click('Updates')
  await page.getByText('GitHub Releases · Private repository').waitFor()
  const live=process.env.CMI_CHECK_PRIVATE==='1'
- if(!live)await page.route('**/api/updates/check',route=>route.fulfill({json:{available:false,version:'1.3.0'}}))
+ if(!live)await page.route('**/api/updates/check',route=>route.fulfill({json:{available:false,version:'1.4.0'}}))
  await click('Check for updates')
  await page.getByText('The app is up to date.').waitFor({timeout:25000})
  await click('Cohorts')
@@ -71,28 +92,32 @@ try{
  await settings.waitFor()
  assert.equal(await settings.getByLabel('Model',{exact:true}).inputValue(),'')
  assert.equal(await settings.getByLabel('Reasoning').inputValue(),'')
- const charts=settings.getByLabel('Chart suggestions')
- assert.deepEqual(await charts.locator('option').evaluateAll(o=>o.map(v=>v.value)),['codex','gemini','deepseek','ember','claude'])
- assert(await charts.locator('option').last().evaluate(el=>el.value==='claude'&&el.disabled))
  if(process.env.CMI_LOGIN_CHECK==='1'){
    await choose('Check connection')
    await settings.getByText(/ChatGPT sign-in confirmed/).waitFor({timeout:12000})
-   await choose('List my models')
-   await settings.getByLabel('Available models').waitFor({timeout:15000})
-   assert(await settings.getByLabel('Available models').locator('option').count()>1)
-   await settings.getByLabel('Available models').selectOption({index:1})
-   assert(await settings.getByLabel('Available models').inputValue())
-   await settings.getByLabel('Available models').selectOption('*')
-   console.log('Codex session and model catalog checked without generation')
+ }else await page.route('**/api/models/codex',route=>route.fulfill({json:[{id:'example-choice',efforts:['low','high','max']}]}))
+ await choose('List models')
+ await models.waitFor({timeout:17000})
+ assert(await models.locator('option').count()>2)
+ const codexModel=process.env.CMI_LOGIN_CHECK==='1'?'gpt-6.2-sol':'example-choice'
+ await models.selectOption(codexModel)
+ assert.equal(await models.inputValue(),codexModel)
+ await settings.getByLabel('Reasoning').selectOption('max')
+ await settings.getByText('Chart suggestions and request limit',{exact:true}).click()
+ await settings.getByLabel('Chart suggestions',{exact:true}).selectOption('gemini')
+ if(process.env.CMI_LOGIN_CHECK!=='1'){
+   await page.route('**/api/models/gemini',route=>route.fulfill({json:[{id:'test-gemini',name:'Test Gemini'}]}))
  }
- await settings.getByLabel('Model',{exact:true}).fill('example-choice')
- await settings.getByLabel('Reasoning').selectOption('high')
- await charts.selectOption('ember')
+ await choose('List Antigravity models')
+ const antigravity=settings.getByLabel('Antigravity model',{exact:true})
+ await antigravity.locator('option').nth(1).waitFor({state:'attached',timeout:17000})
+ await antigravity.selectOption({index:1})
+ const chartModel=await antigravity.inputValue()
  let sent=0,conversation='',chosen
  await page.route('**/api/ai/configure',async route=>{
    chosen=route.request().postDataJSON()
    if(chosen.provider==='codex'){
-     return route.fulfill({json:{live:null,ai:{provider:'codex',revision:1,used:0,limit:null,ceiling:null,chart:chosen.chart,codex:{model:chosen.model,effort:chosen.effort}}}})
+     return route.fulfill({json:{live:null,ai:{provider:'codex',revision:1,used:0,limit:null,ceiling:null,chart:chosen.chart,chart_model:chosen.chart_model,codex:{model:chosen.model,effort:chosen.effort}}}})
    }
    await route.continue()
  })
@@ -107,8 +132,9 @@ try{
  })
  await choose('Use in chat')
  await settings.waitFor({state:'hidden'})
- assert.equal(chosen.model,'example-choice')
- assert.equal(chosen.effort,'high')
+ assert.equal(chosen.model,codexModel)
+ assert.equal(chosen.effort,'max')
+ assert.equal(chosen.chart_model,chartModel)
  assert.equal(chosen.limit,null)
  assert.equal(await engine.textContent(),'ChatGPT · Codex')
  assert.equal(await page.locator('aside select').count(),1)
@@ -126,17 +152,26 @@ try{
  assert.equal(sent,2)
  assert.equal(await engine.textContent(),'ChatGPT · Codex')
  await page.getByText('AI chart suggestion',{exact:true}).click()
- assert(await page.getByLabel('Continue the current Go conversation').isDisabled())
+
  assert(await page.getByRole('button',{name:'Get suggestion'}).isDisabled())
  await page.unroute('**/api/ask')
  await page.unroute('**/api/ai/configure')
  await page.reload()
  await click('AI settings')
+ if(process.env.CMI_CATALOG_CHECK!=='1'){
+   await page.route('**/api/models/go',route=>route.fulfill({json:[
+     {id:'deepseek-v4.1-flash',name:'DeepSeek V4.1 Flash'},
+     {id:'muse-ember-1.1',name:'Muse Ember 1.1'},
+     {id:'test-new-provider-model',name:'New catalog entry'},
+   ]}))
+ }
  await choose('OpenCode Go')
- await choose('Muse Ember 1.1')
- assert.equal(await model.inputValue(),'muse-ember-1.1')
- await choose('DeepSeek V4.1 Flash')
- assert.equal(await model.inputValue(),'deepseek-v4.1-flash')
+ await models.waitFor({timeout:12000})
+ assert((await models.locator('option').count())>3)
+ await models.selectOption('deepseek-v4.1-flash')
+ assert.equal(await models.inputValue(),'deepseek-v4.1-flash')
+ await models.selectOption('muse-ember-1.1')
+ assert.equal(await models.inputValue(),'muse-ember-1.1')
  assert.equal(await key.getAttribute('type'),'password')
  await shot('go-en')
  await key.fill(fakeKey)
@@ -168,9 +203,19 @@ try{
  await page.unroute('**/api/ask')
  await click('Open chat settings')
  assert.match(await key.getAttribute('placeholder'),/current in-memory key/)
+ await models.selectOption('deepseek-v4.1-flash')
+ await choose('Use in chat')
+ await settings.waitFor({state:'hidden'})
+ await page.getByText('· deepseek-v4.1-flash',{exact:true}).waitFor()
+ await click('Open chat settings')
  await choose('OpenAI API')
  await key.fill(fakeKey)
- await model.fill('example-model')
+ await page.route('**/api/models/openai',route=>{
+   assert.equal(route.request().postDataJSON().key,fakeKey)
+   return route.fulfill({json:[{id:'example-model'}]})
+ })
+ await choose('List models')
+ await models.selectOption('example-model')
  await page.setViewportSize({width:360,height:720})
  assert(await settings.evaluate(e=>e.scrollWidth<=e.clientWidth&&e.getBoundingClientRect().left>=0))
  await choose('Use in chat')
@@ -204,7 +249,12 @@ try{
  assert.equal(await engine.textContent(),'Built-in explanations')
  await click('Open chat settings')
  await choose('Local model')
- await settings.getByLabel('Local model ID').fill('sample')
+ await page.route('**/api/models/local',route=>{
+   assert.equal(route.request().postDataJSON().port,11434)
+   return route.fulfill({json:[{id:'sample'}]})
+ })
+ await choose('List models')
+ await models.selectOption('sample')
  await choose('Use in chat')
  await settings.waitFor({state:'hidden'})
  assert.equal(await engine.textContent(),'Local model')
@@ -215,13 +265,50 @@ try{
  await page.getByRole('heading',{name:'Portföy akışı'}).waitFor()
  await click('AI Ayarları')
  await click('OpenCode Go')
- await shot('go-tr-small')
+ await page.getByRole('dialog',{name:'AI Ayarları'}).getByLabel('Mevcut modeller',{exact:true}).waitFor({timeout:12000})
+ await shot('catalog-tr-mobile')
  await page.keyboard.press('Escape')
  await lang.selectOption('en')
  await page.getByRole('heading',{name:'Portfolio flow'}).waitFor()
+ await page.setViewportSize({width:1180,height:850})
+ await click('Integrations')
+ await click('REST API')
+ await page.getByLabel('Events endpoint').fill(fixtureURL+'/events')
+ await page.getByLabel('Bearer token (optional)',{exact:true}).fill(fixtureToken)
+ await click('Check connection')
+ await page.getByText('First page received and event schema verified.').waitFor()
+ await click('Save for this session')
+ await page.getByText('Connection saved for this session.').waitFor()
+ assert(!await page.locator('main').innerText().then(s=>s.includes(fixtureURL)))
+ assert.equal(await page.getByLabel('Bearer token (optional)',{exact:true}).inputValue(),'')
+ await click('Go to import')
+ await page.getByRole('heading',{name:'Data sources',exact:true}).waitFor()
+ assert.equal(await page.locator('main .form select').first().inputValue(),'rest')
+ await page.getByLabel('Start',{exact:true}).fill('2024-01-01')
+ await page.getByLabel('End',{exact:true}).fill('2024-07-01')
+ page.once('dialog',d=>d.accept())
+ await click('Review quality')
+ await page.getByRole('dialog').getByText(/1 rows read/).waitFor()
+ await click('Cancel')
+ await click('Manage connections')
+ await click('MCP')
+ await page.getByLabel('MCP server',{exact:true}).selectOption('http')
+ await page.getByLabel('MCP endpoint',{exact:true}).fill(fixtureURL+'/mcp')
+ assert(await page.getByRole('button',{name:'Save for this session',exact:true}).isDisabled())
+ await click('Check connection')
+ await page.getByText(/Read-only tool schema verified/).waitFor()
+ await click('Save for this session')
+ await page.getByText('Connection saved for this session.').waitFor()
+ await click('Fetch counts from active MCP')
+ await page.getByText('Snapshot received.').waitFor()
+ assert.deepEqual(await page.locator('dl.counts dd').allTextContents(),['2','3','5','7'])
+ await shot('integrations-en')
+ await click('Reset to demo')
+ await page.getByText('Connection cleared for this session.').waitFor()
  assert.deepEqual(errors,[])
- console.log('English and Turkish, calculation guides, two-turn Codex and Go, explicit limits, errors and key removal OK')
+ console.log('Provider catalogs, multi-turn chat, language and connection settings passed in Chrome')
 }finally{
+ fixture.close()
  if(browser)await browser.close()
  if(service.exitCode===null){const done=once(service,'exit');service.stdin.end();await done}
  rmSync(home,{recursive:true,force:true,maxRetries:5,retryDelay:120})

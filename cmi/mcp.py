@@ -57,10 +57,33 @@ def serve(profile):
         except Exception:res=dict(jsonrpc='2.0',id=None,error=dict(code=-32600,message='Invalid request'))
         print(json.dumps(res),flush=True)
 
-def query(command=None,name='snapshot',fingerprint=None):
+def tool_fingerprint(result,name):
+    matches=[tool for tool in result['tools'] if tool['name']==name]
+    check(len(matches)==1,'MCP aracı bulunamadı.')
+    tool=matches[0]
+    schema=tool.get('inputSchema') or {}
+    check(tool.get('annotations',{}).get('readOnlyHint') is True
+          and schema.get('type')=='object' and not schema.get('required')
+          and not (set(schema)-{'type','properties','required','additionalProperties','$schema','title','description'}),
+          'MCP aracı salt okunur ve parametresiz olmalı.')
+    return hashlib.sha256(json.dumps(tool,sort_keys=True).encode()).hexdigest()
+
+
+def snapshot_stock(result):
+    check(not result.get('isError'),'MCP aracı hata döndürdü.')
+    out=result.get('structuredContent') or {}
+    stock=out.get('stock')
+    check(type(stock)==list and len(stock)==4 and all(type(v)==int and 0<=v<10**9 for v in stock),
+          'MCP yanıtında dört geçerli segment sayısı bulunamadı.')
+    return {'stock':stock}
+
+
+def query(command=None,name='snapshot',fingerprint=None, *, profile='demo'):
     # A local, version-pinned tool with no arguments. Never execute a command supplied by an LLM.
-    args=command or [sys.executable,'-m','cmi.mcp','demo']
-    check(isinstance(args,list) and Path(args[0]).is_absolute(),'Executable')
+    check(profile in ('demo','uci'),'MCP örneği')
+    args=command or [sys.executable,'-m','cmi.mcp',profile]
+    check(isinstance(args,list) and args and all(isinstance(a,str) for a in args)
+          and Path(args[0]).is_absolute(),'Geçersiz MCP istemci yapılandırması.')
     meta={PREFIX+'clientInfo':INFO,PREFIX+'protocolVersion':VERSION,PREFIX+'clientCapabilities':{}}
     env={k:v for k,v in os.environ.items() if k.upper() in ('SYSTEMROOT','PATH','TEMP','TMP','WINDIR')}
     env.update(PYTHONUTF8='1',PYTHONDONTWRITEBYTECODE='1')
@@ -93,17 +116,10 @@ def query(command=None,name='snapshot',fingerprint=None):
                 p.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
                 p.stdin.flush()
             else:check(VERSION in info['supportedVersions'] and 'tools' in info['capabilities'],'MCP sürümü')
-            tool=next(t for t in call(2,'tools/list')['tools'] if t['name']==name)
-            check(tool.get('annotations',{}).get('readOnlyHint') is True,'Salt okunur araç gerekli')
-            if fingerprint:
-                check(hashlib.sha256(json.dumps(tool,sort_keys=True).encode()).hexdigest()==fingerprint,'Araç değişti')
-            else:check(tool==TOOLS[0],'Araç onayı gerekli')
-            result=call(3,'tools/call',name=name,arguments={})
-            check(not result.get('isError'),'Araç hatası')
-            out=result['structuredContent']
-            # Only four integer aggregate counts may enter the external comparison.
-            check(len(out['stock'])==4 and all(type(v)==int and 0<=v<10**9 for v in out['stock']),'MCP kapsamı')
-            return {'stock':out['stock']}
+            digest=tool_fingerprint(call(2,'tools/list'),name)
+            pinned=fingerprint or tool_fingerprint({'tools':[TOOLS[0]]},name)
+            check(digest==pinned,'MCP araç şeması değişti. Bağlantıyı yeniden sınayın.')
+            return snapshot_stock(call(3,'tools/call',name=name,arguments={}))
         finally:
             p.kill()
             timer.cancel()

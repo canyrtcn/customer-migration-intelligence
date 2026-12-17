@@ -142,8 +142,10 @@ e4,u1,i3,2024-05-04,purchase,140,TRY,
 - **Identity** · Use a unique event ID per row. Line items on a purchase invoice must share a customer and timestamp. Missing customer IDs are excluded. Conflicting event IDs stop the import.
 - **Money** · Use one currency per dataset (GBP, TRY, EUR, or USD). Purchases are positive, refunds negative. Pending, declined, and card-closure events do not count as purchases.
 - **Time** · Use local ISO timestamps without timezone offsets. `available` records when the event became known. Leave it empty to use `at`. Declare gaps in coverage.
-- **SQLite** · Set `CMI_SQLITE` to a database file with a `cmi_events` table or view exposing the same eight fields. The connector opens it read-only.
-- **REST** · Set `CMI_REST` to an HTTPS endpoint or loopback HTTP address. Supply `CMI_REST_TOKEN` via the process environment if required. A single page returns `{"events":[...],"next":null}`. Paginated results need a stable `snapshot` and use `cursor` for subsequent pages. The limits are 50 pages, 12 MB total, and 100,000 events.
+- **SQLite** · In **Integrations**, enter the path to a database with a `cmi_events` table or view exposing the eight event columns. CMI opens it read-only. `CMI_SQLITE` also works for operator setup.
+- **REST** · In **Integrations**, enter an HTTPS or loopback HTTP endpoint and an optional bearer token. Operators can also use `CMI_REST` and `CMI_REST_TOKEN`. A single page returns `{"events":[...],"next":null}`. Paginated results need a stable `snapshot` and use `cursor` for subsequent pages. The limits are 50 pages, 12 MB total, and 100,000 events.
+
+Use **Check connection** to validate the SQLite schema or the first REST page. Save the connection for the current session, then review and approve its import under **Data sources**.
 
 See [input validation](cmi/ingest.py) and the [source connectors](cmi/connectors.py).
 
@@ -155,14 +157,15 @@ Try **Analyst → `D → A transition matrix` → Open action** with built-in ex
 
 Open **AI settings** to choose the response source and chart model. The app starts with built-in explanations and requires confirmation for each external message.
 
-- **ChatGPT · Codex** uses the signed-in client. Choose **List my models** to read the [Codex model catalog](https://learn.chatgpt.com/docs/app-server) and reasoning options, or enter a model ID. Automatic leaves model and reasoning selection to the client.
-- **OpenCode Go** accepts a Go API key and model ID. It builds JSON analysis cards and chart suggestions. Connection checks read the [Go usage and model endpoints](https://opencode.ai/docs/console/go/). Generation uses a conversation-specific session header. Check your workspace's paid overage setting before use. Catalog presence does not establish generation access.
-- **OpenAI API** needs a separate key and a model with structured output support. API billing is independent of ChatGPT. A **local model** can select a built-in explanation or operation through a loopback server with tool calling.
+- **ChatGPT · Codex** uses the signed-in client. Choose **List models** to read the client's catalog and the selected model's reasoning options. Automatic follows the client defaults. [Codex App Server](https://learn.chatgpt.com/docs/app-server)
+- **OpenCode Go** loads the current text model catalog when opened. Enter a Go API key and select a model. The request uses the catalog's recommended API for Muse Ember, DeepSeek and Messages models. Go supplies the commentary, while CMI supplies the calculated evidence. A conversation-specific `x-opencode-session` header is reused for follow-up questions. Connection checks cover quota and catalog membership. Generation access depends on workspace permissions, subscription and region. Review the provider's paid overage settings before generating. [OpenCode Go](https://opencode.ai/docs/console/go/)
+- **OpenAI API** lists models for the supplied key. Choose a text model that supports structured Responses. For a **local model**, enter the loopback server port and list its models. Local chat requires tool calling.
+- **Chart suggestions** use the selected chat model by default. You can also list and select the models available through the signed-in **Antigravity** CLI for chart suggestions.
 - **Privacy** · External explanations are available only for the two bundled examples. The approved request includes the current question, aggregate evidence and up to three previous exchanges for that selection. Changing settings resets the context. Use **Clear chat** to discard the current conversation. Keep personal details out of prompts. Keys stay in server memory until replaced, disconnected or stopped. External services apply their own retention policies.
 
 - **Analysis** · Python and DuckDB compute the metrics. The assistant maps requests to a bounded set of operations. A change requires an explicit, single-use approval tied to the current data version.
 - **Request limits** · An optional session cap applies to chat and chart generation together. An explicit `CMI_LIVE_REQUESTS` sets the operator ceiling. Zero disables external generation. With both limits unset the selected provider's own quotas apply. A failed request or exhausted limit leaves the chosen provider in place.
-- **MCP** · `cmi-mcp demo` and `cmi-mcp uci` expose read-only `snapshot`, `migration`, and `evaluation` tools over stdio for the packaged examples. The MCP client can retrieve aggregate counts from a configured server.
+- **MCP** · Choose a bundled demo, an operator-approved local stdio server, or a Streamable HTTP endpoint in **Integrations**. CMI checks and pins the named read-only tool schema before fetching the four aggregate segment counts in `structuredContent.stock`. HTTP supports an optional bearer token. `cmi-mcp demo` and `cmi-mcp uci` expose read-only `snapshot`, `migration` and `evaluation` tools over stdio. [MCP transport specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 - **BI** · The ZIP contains eight CSV tables covering segment definitions, counts, transitions, flows, cohorts, forecasts, actuals, and evaluation. `manifest.json` records the run, policy, row counts, and SHA-256 digests. Import the CSVs into Power BI or another BI tool.
 
 The application serves a single user on loopback. The start commands above use `.local` unless `CMI_HOME` is set. Approved imports and SQLite history persist there without application-level encryption. Use de-identified data and protect the workspace.

@@ -10,8 +10,20 @@ import httpx
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from cmi.ai_settings import API, GO, request_json
+from cmi.ai_settings import API, GO, GO_MODELS, GO_RESPONSES, GO_COMPLETIONS, GO_MESSAGES, request_json, provider_output, go_text
 from cmi.server import create
+
+
+def go_entry(model, protocol, kind='chat'):
+    return dict(id=model,name=model,type=kind,recommended_api=protocol,
+                modalities=dict(output=['text'] if kind=='chat' else ['embedding']))
+
+
+def responses_reply(caption):
+    return dict(status='completed',output=[
+        dict(type='reasoning',summary=[{'text':'Not visible'}]),
+        dict(type='message',role='assistant',content=[dict(type='output_text',text=caption)]),
+    ])
 
 
 class Connections(TestCase):
@@ -98,11 +110,13 @@ class Connections(TestCase):
         for f in self.home.iterdir():
             if f.is_file():self.assertNotIn(self.key.encode(),f.read_bytes())
 
-    def test_limit_change_reuses_only_current_key_for_same_model(self):
+    def test_model_change_reuses_key_only_for_current_provider_and_revision(self):
         self.post(self.spec)
         reuse=dict(provider='openai',reuse_revision=1,model='example-model',limit=2)
-        self.assertEqual(self.post(reuse|dict(model='different')).status_code,400)
-        self.assertEqual(self.post(reuse).json()['live'],2)
+        changed=self.post(reuse|dict(model='different')).json()
+        self.assertEqual(changed['live'],2)
+        self.assertEqual(changed['ai']['api_model'],'different')
+        self.assertEqual(self.post(reuse|dict(provider='go',reuse_revision=2)).status_code,400)
         self.assertEqual(self.post(reuse).status_code,400)
         self.post(dict(provider='rules'))
         self.assertEqual(self.post(reuse|dict(reuse_revision=3)).status_code,400)
@@ -203,15 +217,18 @@ class Connections(TestCase):
         approval=dict(go=True,api_consent=True,language='en',conversation='b'*32,ai_revision=1)
         calls=[]
         def mock(url,**opts):
+            if url==GO_MODELS:
+                self.assertFalse(opts)
+                return dict(data=[go_entry(spec['model'],'responses')])
             self.assertEqual(opts['key'].get_secret_value(),self.key)
             if url==GO+'/v1/usage':return dict(usage=meters)
-            if url==GO+'/v1/models':return dict(data=[dict(id=spec['model'])])
-            self.assertEqual(url,GO+'/openai/v1/chat/completions')
+            self.assertEqual(url,GO_RESPONSES)
             self.assertEqual(opts['body']['model'],spec['model'])
             self.assertNotIn(self.key,str(opts['body']))
             calls.append(opts)
-            payload=dict(fact='math',comment='Look at the original cohort size.')
-            return dict(choices=[dict(message=dict(content='```json\n'+json.dumps(payload)+'\n```'))])
+            self.assertFalse(opts['body']['store'])
+            self.assertNotIn('text',opts['body'])
+            return responses_reply('Look at the original cohort size.')
         with patch('cmi.ai_settings.request_json',side_effect=mock):
             self.assertEqual(self.post(spec,'check').status_code,200)
             self.assertEqual(self.post(spec).status_code,200)
@@ -229,12 +246,55 @@ class Connections(TestCase):
             self.assertEqual(self.client.post('/api/chat/clear',json=dict(conversation='b'*32)).status_code,204)
             self.assertEqual(self.ask(**approval).status_code,200)
             self.assertNotEqual(calls[0]['session'],calls[3]['session'])
-            self.assertNotIn('previous',json.loads(calls[3]['body']['messages'][1]['content']))
+            self.assertNotIn('previous',json.loads(calls[3]['body']['input']))
             meters['weekly']['percent']=95
             self.assertEqual(self.ask(**approval).status_code,400)
             self.assertEqual(len(calls),4)
         for f in self.home.iterdir():
             if f.is_file():self.assertNotIn(self.key.encode(),f.read_bytes())
+
+    def test_catalog_reads_models_without_a_model_id_or_generation(self):
+        with patch('cmi.ai_settings.request_json') as call:
+            call.return_value=dict(data=[go_entry('muse-ember-1.1','responses'),
+                                         go_entry('deepseek-v4.1-flash','chat-completions'),
+                                         go_entry('text-embedding-3-small','embeddings','embedding')])
+            result=self.client.post('/api/models/go',json={})
+            self.assertEqual(result.status_code,200)
+            self.assertEqual({m['id'] for m in result.json()},{'muse-ember-1.1','deepseek-v4.1-flash'})
+            call.assert_called_once_with(GO_MODELS)
+            call.reset_mock()
+            call.return_value=dict(data=[dict(id=m) for m in ('gpt-6-test','text-embedding-test')])
+            self.assertEqual(self.client.post('/api/models/openai',json={}).status_code,400)
+            self.assertEqual(self.client.post('/api/models/openai',json={'key':self.key}).json(),[dict(id='gpt-6-test')])
+            call.assert_called_once_with(API+'/models',key=SecretStr(self.key))
+            self.assertIsNone(self.state()['ai']['api_model'])
+            self.assertEqual(self.state()['ai']['used'],0)
+
+    def test_go_native_and_translated_text_replies(self):
+        spec=self.spec.copy()
+        from cmi.ai_settings import Connection
+        spec=Connection(**(spec|dict(provider='go')))
+        caption='Look at the original cohort size.'
+        fixtures=[
+            ('responses',GO_RESPONSES,responses_reply(caption)),
+            ('chat-completions',GO_COMPLETIONS,dict(choices=[dict(finish_reason='stop',
+                message=dict(role='assistant',content=[dict(type='text',text=caption)],reasoning_content='private'))])),
+            ('messages',GO_MESSAGES,dict(stop_reason='end_turn',content=[
+                dict(type='thinking',thinking='private'),dict(type='text',text=caption)])),
+        ]
+        for protocol,url,payload in fixtures:
+            with self.subTest(protocol=protocol),patch('cmi.ai_settings.check_go'),patch('cmi.ai_settings.request_json',return_value=payload) as call:
+                self.assertEqual(go_text(spec,'a'*32,protocol,'Write a caption.','Test'),caption)
+                self.assertEqual(call.call_args.args,(url,))
+                self.assertEqual(call.call_args.kwargs['session'],'a'*32)
+        for result,protocol in [
+            (dict(status='incomplete',output=[]),'responses'),
+            (dict(choices=[dict(message=dict(content=None,reasoning_content='private'))]),'chat-completions'),
+            (dict(choices=[dict(message=dict(content=caption,tool_calls=[{}]))]),'chat-completions'),
+        ]:
+            with self.subTest(protocol=protocol),self.assertRaises(ValueError) as exc:
+                provider_output(result,protocol)
+            self.assertNotIn('private',str(exc.exception))
 
     def test_go_request_headers_and_redirects(self):
         def fake(req):

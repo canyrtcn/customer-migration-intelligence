@@ -1,35 +1,40 @@
 """Fixed, operator-configured, read-only sources."""
-import sqlite3, json, os, ipaddress
+import sqlite3, json, time
 from urllib.parse import urlsplit
 from pathlib import Path
 import httpx
-from .ingest import FIELDS,check,canonical
+from .ingest import FIELDS,check,canonical,PublicError
 
-def sql(path):
-    con=sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro',uri=True,timeout=3)
+def sql(path, *, probe=False):
+    file=Path(path)
+    check(file.is_absolute() and file.is_file(),'Var olan bir SQLite dosyasının tam yolunu girin.')
+    con=sqlite3.connect(file.resolve().as_uri()+'?mode=ro',uri=True,timeout=3)
     try:
         con.execute('pragma trusted_schema=off')
         con.execute('pragma query_only=on')
         con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,65536)
         counter=iter(range(500))
         con.set_progress_handler(lambda: next(counter,None) is None,10000)
-        return canonical(con.execute('select event_id,customer,invoice,"at",kind,amount,currency,available from cmi_events limit 100001'))
+        query='select event_id,customer,invoice,"at",kind,amount,currency,available from cmi_events'
+        return canonical(con.execute(query+(' limit 1' if probe else ' limit 100001')), require_purchase=not probe)
     finally:con.close()
 
 def endpoint(url):
     parts=urlsplit(url)
-    check(parts.hostname and not parts.username and not parts.password and not parts.fragment and not parts.query,'Adres')
+    check(parts.hostname and parts.username is None and parts.password is None and not parts.fragment and not parts.query
+          and all(ord(c)>32 and c!='\\' for c in url),'Adres')
     local=parts.hostname in ('127.0.0.1','::1')
-    check(local and parts.scheme=='http' or parts.scheme=='https','HTTPS veya loopback')
+    check(local and parts.scheme=='http' or parts.scheme=='https','HTTPS veya loopback HTTP adresi kullanın.')
     return url
 
-def remote(url,token='',transport=None):
+def remote(url,token='',transport=None, *, probe=False):
     endpoint(url)
     rows=[]
     cursor=None
     seen=set()
     total=0
     snapshot=None
+    deadline=time.monotonic()+(10 if probe else 60)
     with httpx.Client(timeout=5,follow_redirects=False,trust_env=False,transport=transport) as client:
         for _ in range(50):
             with client.stream('GET',url,params={'cursor':cursor} if cursor else {},
@@ -38,6 +43,7 @@ def remote(url,token='',transport=None):
                 check(r.headers.get('content-type','').startswith('application/json'),'REST türü')
                 buf=bytearray()
                 for chunk in r.iter_bytes(16384):
+                    check(time.monotonic()<=deadline,'REST zaman aşımı.')
                     total+=len(chunk)
                     check(total<=12000000,'REST boyutu')
                     buf.extend(chunk)
@@ -50,7 +56,10 @@ def remote(url,token='',transport=None):
                 check(set(row)==set(FIELDS) and len(rows)<100000,'REST şema')
                 rows.append([row[k] for k in FIELDS])
             cursor=page['next']
+            if probe:
+                check(cursor is None or isinstance(cursor,str) and 0<len(cursor)<512,'REST şema')
+                return canonical(rows, require_purchase=False)
             if cursor is None:return canonical(rows)
             check(isinstance(cursor,str) and 0<len(cursor)<512 and cursor not in seen,'Sayfa döngüsü')
             seen.add(cursor)
-    raise ValueError('Sayfa sınırı')
+    raise PublicError('Sayfa sınırı')

@@ -4,6 +4,7 @@ import Flow from './Flow.svelte'
 import Cohorts from './Cohorts.svelte'
 import Help from './Help.svelte'
 import AISettings from './AISettings.svelte'
+import Integrations from './Integrations.svelte'
 import ModelResults from './ModelResults.svelte'
 import Settings from './Settings.svelte'
 import Icon from './Icon.svelte'
@@ -19,7 +20,7 @@ async function changeLanguage(next:string){
  })
 }
 let titles:Record<string,string>
-$: titles={flow:$t("Portfolio flow","Portföy akışı"),matrix:$t("Transition matrix","Geçiş matrisi"),cohort:$t("Cohorts","Kohortlar"),models:$t("Experiments","Deneyler"),sources:$t("Data sources","Veri kaynakları"),report:$t("Executive report","Yönetici raporu"),settings:$t("Parameters","Parametreler"),history:$t("Activity log","İşlem geçmişi"),updates:$t("Updates","Güncellemeler")}
+$: titles={flow:$t("Portfolio flow","Portföy akışı"),matrix:$t("Transition matrix","Geçiş matrisi"),cohort:$t("Cohorts","Kohortlar"),models:$t("Experiments","Deneyler"),sources:$t("Data sources","Veri kaynakları"),integrations:$t("Integrations","Entegrasyonlar"),report:$t("Executive report","Yönetici raporu"),settings:$t("Parameters","Parametreler"),history:$t("Activity log","İşlem geçmişi"),updates:$t("Updates","Güncellemeler")}
 const ids='HACD'
 $: states=[$t("Highly active","Yüksek aktif"),$t("Active","Aktif"),$t("Cooling","Soğuyan"),$t("Dormant","Hareketsiz")]
 let actions:Record<string,string>
@@ -54,7 +55,9 @@ function spark(arr:any[],i:number){
 }
 async function api(path:string,body?:any,raw=false){
  const opt:RequestInit=body===undefined?{}:{method:'POST',headers:{'x-cmi':'1','Content-Type':raw?'application/octet-stream':'application/json'},body:raw?body:JSON.stringify(body)}
- if(path==='/api/ask'||path.startsWith('/api/ai/'))opt.signal=AbortSignal.timeout(path==='/api/ask'?75000:20000)
+ if(path==='/api/ask'||path==='/api/chart')opt.signal=AbortSignal.timeout(75000)
+ else if(path.startsWith('/api/ai/')||path.startsWith('/api/models/'))opt.signal=AbortSignal.timeout(22000)
+ else if(path.startsWith('/api/integrations/')||path==='/api/mcp')opt.signal=AbortSignal.timeout(32000)
  let r:Response
  try{r=await fetch(path,opt)}catch(e:any){
    throw new Error(e.name==='TimeoutError'?$t("Request timed out. No automatic retry.","Yanıt zaman aşımına uğradı. İstek tekrarlanmadı."):$t("Cannot reach CMI. Check that the launcher is running.","CMI sunucusuna erişilemiyor. Başlatıcı penceresinin açık olduğunu kontrol edin."))
@@ -72,6 +75,7 @@ async function refresh(keep=false){
  const changed=!keep||s?.run!==next.run||s?.ai?.revision!==next.ai.revision
  if(!keep||s?.run!==next.run){chart=true;details=true;explanation=true;idx=next.data.months.length-1;active=next.data.policy.active;percentile=next.data.policy.percentile??75;top=next.data.policy.top_percent??10;first='';offset=1;period='';band=null;focusTask='inactivity';engine='rules';turns=[];question='';resume=false;reply=null;pick='';filter=''}
  s=next
+ if(!['csv','xlsx',...next.connections].includes(source))source='csv'
  if(changed){engine=next.ai.provider;turns=[];resume=false}
 }
 onMount(()=>{safe(async()=>{
@@ -86,6 +90,13 @@ function go(next:string){
  if(next==='models'){period=data.models.inactivity?.detail.find((r:any)=>r.model===data.models.inactivity.candidate)?.t||'';band=null;focusTask='inactivity'}
  window.scrollTo(0,0)
 }
+function connectionsSaved(result:any){
+ s={...s,integrations:result.info,connections:result.connections,external:['operator','http'].includes(result.info.mcp)}
+ if(!['csv','xlsx',...s.connections].includes(source))source='csv'
+ peer=''
+}
+function openSource(kind:'sqlite'|'rest'){source=kind;go('sources')}
+async function mcpCounts(){return (await api('/api/mcp',{})).stock}
 function choose(p:string){pick=pick===p?'':p;filter=''}
 function openPlan(body:any){return safe(async()=>{plan=await api('/api/plan',body);panel.showModal()})}
 function stage(){
@@ -124,7 +135,9 @@ let engine='rules',from:HTMLElement|null=null
 let connections:AISettings,pending:any=null,chatNotice=''
 $: engineName=engine==='local'?$t("Local model","Yerel model"):engine==='rules'?$t("Built-in explanations","Yerel açıklama"):engine==='go'?'OpenCode Go':engine==='codex'?'ChatGPT · Codex':'OpenAI API'
 $: modelName=engine==='codex'?[(s?.ai.codex.model||$t("Automatic","Otomatik")),s?.ai.codex.effort].filter(Boolean).join(' · '):engine==='local'?s?.local_model:s?.ai.api_model
-$: chartName=provider==='go'?'OpenCode Go · '+s?.ai.api_model:provider==='codex'?'Codex · '+(s?.ai.codex.model||$t("Automatic","Otomatik")):s?.providers[provider]
+$: chartName=provider==='go'?'OpenCode Go · '+s?.ai.api_model:provider==='openai'?'OpenAI API · '+s?.ai.api_model:
+ provider==='gemini'?'Antigravity · '+(s?.ai.chart_model||$t("Automatic","Otomatik")):
+ provider==='codex'?'Codex · '+(s?.ai.codex.model||$t("Automatic","Otomatik")):s?.providers[provider]
 $: externalMode=['codex','openai','go'].includes(engine)
 $: blockedReason=externalMode?(!available?$t("Choose an analysis for commentary.","Yorum için bir analiz seçin."):!['demo','uci'].includes(s?.run)?$t("External models are disabled for this dataset.","Bu veri sürümünde dış model kapalı."):s?.live===0?$t("Request limit reached. Review AI settings.","İstek sınırı doldu. AI Ayarlarını kontrol edin."):''):''
 function configured(delta:any){
@@ -213,7 +226,7 @@ async function ask(text=question){
 }
 function follow(a:string){
  if(a==='save'){
-   if(['sources','history','updates','settings'].includes(view))go('report')
+   if(['sources','integrations','history','updates','settings'].includes(view))go('report')
    save('assistant');return
  }
  if(a==='export'){download();return}
@@ -329,7 +342,7 @@ function heat(i:number,j:number,n:number,den:number){
  <div><div class="eyebrow">{tag(data.source)} · {data.quality.currency}</div><h1>{titles[view]}</h1></div>
  <div class="bar">
  {#if available}<button class="ai-trigger" class:chosen={chat} aria-expanded={chat} on:click={()=>openAnalysis()}><Icon name="ai"/>{$t("AI analysis","AI Analiz")}</button>{/if}
- {#if !['sources','history','updates','settings','models'].includes(view)}
+ {#if !['sources','integrations','history','updates','settings','models'].includes(view)}
  <select aria-label={$t("Snapshot date","Kesit tarihi")} bind:value={idx} on:change={()=>{pick='';reply=null}}>
  {#each months as o,i}<option value={i}>{date(o.t)}</option>{/each}
  </select>
@@ -468,7 +481,8 @@ function heat(i:number,j:number,n:number,den:number){
 {/each}
 {/key}
 {:else if view==='sources'}
-<section><h2>{$t("Import and validate","Veri al ve doğrula")}</h2>
+<section><div class="chartHead"><h2>{$t("Import and validate","Veri al ve doğrula")}</h2>
+ <button on:click={()=>go('integrations')}>{$t('Manage connections','Bağlantıları yönet')}</button></div>
 <p>{$t("The current version is preserved. Only CMI changes. Dates are local and the end date is exclusive.","Mevcut sürüm korunur. Güncelleme yalnız CMI içinde uygulanır. Tarihler yerel, bitiş hariç.")}</p>
 <div class="form"><label>{$t("Source","Kaynak")}<select bind:value={source}>{#each ['csv','xlsx',...s.connections] as option}<option value={option}>{option.toUpperCase()}</option>{/each}</select></label>
 {#if ['csv','xlsx'].includes(source)}<label>{$t("File · up to 12 MB","Dosya · en fazla 12 MB")}<input type="file" accept={'.'+source} bind:files={files}/></label>{/if}
@@ -484,8 +498,10 @@ function heat(i:number,j:number,n:number,den:number){
 <p>{data.source==='uci'?$t("UCI events are assumed known when they occurred. ","UCI verisinde kayıtların olay anında bilindiği varsayıldı. "):''}{data.policy.late} {$t("late records ·","geç kayıt ·")} {data.policy.gaps.length} {$t("known gaps. Missing identifiers are isolated.","bilinen boşluk. Eksik kimlikler ayrı tutuldu.")}</p>
 <div class="table"><table><tbody>{#each Object.entries(data.quality.rows||data.quality) as [key,v]}<tr><td>{qualityLabels[key]||key}</td><td>{typeof v==='number'?(key.endsWith('_minor')?num(v/100)+' '+data.quality.currency:num(v)):typeof v==='boolean'?(v?$t("Yes","Evet"):$t("No","Hayır")):v??'—'}</td></tr>{/each}</tbody></table></div>
 <section><h2>{$t("MCP connection","MCP bağlantısı")}</h2><p>{s.external?$t("Local program configured by the administrator","Yönetici tarafından seçilmiş yerel program"):$t("Separate CMI process","Ayrı süreçte yerel CMI örneği")} {$t("· Aggregate segment counts only.","· Yalnız toplu stok sayıları.")}</p>
-<button on:click={()=>safe(async()=>{peer=(await api('/api/mcp',{})).stock.join(' / ')})}>{$t("Fetch counts","Stok getir")}</button>
+<button on:click={()=>safe(async()=>{peer=(await mcpCounts()).join(' / ')})}>{$t("Fetch counts","Stok getir")}</button>
 {#if peer}<p>H / A / C / D · {peer}</p>{/if}</section>
+{:else if view==='integrations'}
+<Integrations info={s.integrations} {api} saved={connectionsSaved} {openSource} {download} counts={mcpCounts}/>
 {:else if view==='updates'}
 {@const info=s.updates}
 <section>

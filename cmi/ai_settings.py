@@ -13,15 +13,20 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from .assistant import (check_codex_login, codex_environment, exe,
                         explanation_prompt, validate_explanation, valid_model, EFFORTS)
 from .ingest import check, PublicError
+from . import __version__
 
 API = 'https://api.openai.com/v1'
 GO = 'https://opencode.ai/inference/go'
 REMOTE=('codex','openai','go')
+GO_RESPONSES=GO+'/openai/v1/responses'
+GO_COMPLETIONS=GO+'/openai/v1/chat/completions'
+GO_MESSAGES=GO+'/anthropic/v1/messages'
+GO_MODELS=GO+'/v1/models'
 
 
 def codex_models():
     """Read model metadata over stdio. No thread or inference request is created."""
-    requests=[dict(method='initialize',id=1,params=dict(clientInfo=dict(name='cmi',version='1.3.0'))),
+    requests=[dict(method='initialize',id=1,params=dict(clientInfo=dict(name='cmi',version=__version__))),
               dict(method='initialized'),dict(method='model/list',id=2,params={'limit':100})]
     with tempfile.TemporaryDirectory() as wd:
         client,env=exe('codex'),codex_environment(wd)
@@ -49,25 +54,49 @@ def codex_models():
     raise PublicError('Model listesi alınamadı. Kimliği elle girebilirsiniz.')
 
 
-class Connection(BaseModel):
+def local_models_url(port):
+    return f'http://127.0.0.1:{port}/v1/models'
+
+
+class CatalogRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, hide_input_in_errors=True)
-    provider: Literal['codex','openai','go','local','rules']
-    model: str = Field(default='',max_length=96)
     key: SecretStr | None = None
     reuse_revision: int | None = Field(default=None,ge=1)
     port: int | None = Field(default=None,ge=1024,le=65535)
+
+    def resolve_key(self, provider, session):
+        if self.reuse_revision is not None:
+            check(provider in ('openai','go') and self.key is None and session.api
+                  and self.reuse_revision==session.revision and session.provider==provider,
+                  'Oturum değişti. API anahtarını yeniden girin.')
+            return session.api.key
+        if provider=='openai':
+            check(self.key and re.fullmatch(r'sk-[a-zA-Z0-9_-]{12,480}',self.key.get_secret_value()),
+                  'OpenAI API anahtarını kontrol edin.')
+        elif provider=='go':
+            check(self.key is None or re.fullmatch(r'[A-Za-z0-9._~-]{12,480}',self.key.get_secret_value()),
+                  'OpenCode Go API anahtarını kontrol edin.')
+        else:
+            check(self.key is None,'Bu bağlantıda API anahtarı kullanılmaz.')
+        return self.key
+
+
+class Connection(CatalogRequest):
+    provider: Literal['codex','openai','go','local','rules']
+    model: str = Field(default='',max_length=96)
     limit: int | None = Field(default=None,ge=1,le=9007199254740991)
     effort: str = ''
-    chart: Literal['codex','gemini','deepseek','ember','go'] | None = None
+    chart: Literal['codex','gemini','deepseek','ember','go','openai'] | None = None
+    chart_model: str = Field(default='',max_length=96)
 
     def validate_fields(self,session):
-        if self.reuse_revision is not None:
-            check(self.provider in ('openai','go') and self.provider==session.provider and self.key is None and session.api and
-                  self.reuse_revision==session.revision and self.model==session.api.model,
-                  'Oturum veya model değişti. API anahtarını yeniden girin.')
-            self.key=session.api.key
+        if self.provider=='go':
+            self.model=self.model.removeprefix('opencode-go/')
+        self.key=self.resolve_key(self.provider,session)
         check(not self.effort or self.provider=='codex' and self.effort in EFFORTS,'Geçersiz akıl yürütme düzeyi.')
-        check(self.chart!='go' or self.provider=='go','OpenCode Go API anahtarı gerekli.')
+        check(self.chart not in ('go','openai') or self.provider==self.chart,'Grafik için etkin bir API bağlantısı gerekli.')
+        check(not self.chart_model or self.chart=='gemini' and valid_model(self.chart_model),
+              'Grafik modeli kimliğini kontrol edin.')
         if self.provider=='rules':
             check(not self.model,'Model kimliğini kontrol edin.')
         elif self.provider!='codex' or self.model:
@@ -87,18 +116,22 @@ class Connection(BaseModel):
 def request_json(url, *, key=None, body=None, transport=None, session=None):
     """Fixed destinations only, no redirects, proxy environment, raw errors or retries."""
     if key:
-        check(url.startswith(API+'/') or url in {GO+'/v1/usage',GO+'/v1/models',GO+'/openai/v1/chat/completions'},'Geçersiz API adresi.')
+        check(url in {API+'/responses',API+'/models',GO+'/v1/usage',GO_MODELS,GO_RESPONSES,GO_COMPLETIONS,GO_MESSAGES}
+              or (url.startswith(API+'/models/') and valid_model(url.removeprefix(API+'/models/'))),
+              'Geçersiz API adresi.')
     else:
-        check(re.fullmatch(r'http://127\.0\.0\.1:\d+/v1/models',url),'Geçersiz yerel adres.')
+        check((url==GO_MODELS and body is None) or re.fullmatch(r'http://127\.0\.0\.1:\d+/v1/models',url),
+              'Geçersiz yerel adres.')
     headers={'Authorization':'Bearer '+key.get_secret_value()} if key else {}
     if url.startswith(GO+'/'):
-        headers['User-Agent']='CustomerMigrationIntelligence/1.3.0'
+        headers['User-Agent']='CustomerMigrationIntelligence/'+__version__
         if session:headers['x-opencode-session']=session
+        if url==GO_MESSAGES:headers['anthropic-version']='2023-06-01'
     try:
         with httpx.Client(trust_env=False, follow_redirects=False, transport=transport,
-                          timeout=45 if body else 8) as client:
-            with client.stream('POST' if body else 'GET',url,headers=headers,json=body) as response:
-                errors={401:'API anahtarı reddedildi.',403:'Bu model için erişim izni yok.',
+                          timeout=45 if body is not None else 8) as client:
+            with client.stream('POST' if body is not None else 'GET',url,headers=headers,json=body) as response:
+                errors={401:'API anahtarı reddedildi.',403:'Sağlayıcı erişimi reddetti. Abonelik, bölge ve model izinlerini kontrol edin.',
                         404:'Model bulunamadı. Model kimliğini kontrol edin.',
                         429:'İstek sınırı veya API bakiyesi yetersiz.',
                         400:'Model bu yanıt biçimini kabul etmedi.'}
@@ -114,6 +147,68 @@ def request_json(url, *, key=None, body=None, transport=None, session=None):
         raise PublicError('Bağlantı zaman aşımına uğradı. Otomatik tekrar yapılmadı.') from None
     except (httpx.HTTPError,OSError,json.JSONDecodeError,UnicodeError):
         raise PublicError('Model sunucusuna ulaşılamadı veya geçersiz yanıt alındı.') from None
+
+
+def listed_models(result, *, local=False):
+    return sorted({item['id'] for item in result.get('data',[])
+                   if isinstance(item,dict) and isinstance(item.get('id'),str)
+                   and valid_model(item['id'],local)}, key=str.casefold)
+
+
+def go_catalog():
+    models=[]
+    for info in request_json(GO_MODELS).get('data',[]):
+        if not isinstance(info,dict):
+            continue
+        model=info.get('id')
+        if not isinstance(model,str) or not valid_model(model) or info.get('type')!='chat':
+            continue
+        if 'text' not in (info.get('modalities') or {}).get('output',[]):
+            continue
+        protocol=info.get('recommended_api')
+        if protocol not in ('responses','messages','chat-completions','interactions','generate-content'):
+            continue
+        name=info.get('name','')
+        # Only model names and fixed protocol tags enter UI state.
+        if not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9 +.,_()/:-]{1,96}",name):
+            name=model
+        models.append(dict(id=model,name=name,protocol=protocol))
+    check(models,'Sağlayıcının metin modeli listesi boş.')
+    return sorted({m['id']:m for m in models}.values(),key=lambda info:info['name'].casefold())
+
+
+def gemini_models():
+    # The CLI may retain its working directory through a shared language server on Windows.
+    wd=tempfile.gettempdir()
+    result=subprocess.run([exe('agy'),'models'],cwd=wd,env=codex_environment(wd),input='',
+                          capture_output=True,text=True,encoding='utf8',errors='replace',timeout=12)
+    check(result.returncode==0,'Antigravity model listesi alınamadı. İstemci oturumunu kontrol edin.')
+    models=[]
+    for line in result.stdout.splitlines():
+        model,sep,name=line.strip().partition('\t')
+        if sep and valid_model(model):
+            models.append(dict(id=model,name=name if re.fullmatch(r"[A-Za-z0-9 +.,_()/:-]{1,96}",name) else model))
+    check(models,'Sağlayıcının metin modeli listesi boş.')
+    return models
+
+
+def provider_catalog(provider, spec, session):
+    if provider=='codex':
+        return codex_models()
+    if provider=='gemini':
+        return gemini_models()
+    if provider=='go':
+        return go_catalog()
+    key=spec.resolve_key(provider,session)
+    if provider=='openai':
+        result=request_json(API+'/models',key=key)
+        excluded=('embed','moderation','tts','transcrib','whisper','dall-e','image','realtime','audio','sora','search-preview')
+        ids=[m for m in listed_models(result) if not any(part in m.lower() for part in excluded)]
+    else:
+        check(spec.port is not None,'Yerel model portunu kontrol edin.')
+        ids=listed_models(request_json(local_models_url(spec.port)),local=True)
+    check(ids,'Sağlayıcının metin modeli listesi boş.')
+    return [dict(id=m) for m in ids]
 
 
 def inspect_connection(spec):
@@ -132,7 +227,7 @@ def inspect_connection(spec):
         check(result.get('id')==spec.model,'Model kimliği eşleşmedi.')
         return 'Anahtar ve model erişimi doğrulandı. Üretim isteği yapılmadı.'
     if spec.provider=='local':
-        result=request_json(f'http://127.0.0.1:{spec.port}/v1/models')
+        result=request_json(local_models_url(spec.port))
         check(any(isinstance(m,dict) and m.get('id')==spec.model for m in result.get('data',[])),
               'Model, yerel sunucunun model listesinde yok.')
         return 'Model yerel listede bulundu. Araç çağrıları sınanmadı.'
@@ -144,44 +239,108 @@ def check_go(spec,models=False):
     check(all(usage.get(k,{}).get('status')=='ok' and 0<=usage[k].get('percent',100)<95
               for k in ('rolling','weekly','monthly')),'Go kotası denetlenemedi veya sınıra yaklaşıldı.')
     if models:
-        catalog=request_json(GO+'/v1/models',key=spec.key)
-        check(any(m.get('id')==spec.model for m in catalog.get('data',[])),'Model Go listesinde yok.')
+        check(any(m['id']==spec.model for m in go_catalog()),'Model Go listesinde yok.')
 
 
-def go_spec(spec,session,instructions,task,schema):
-    """Generate a constrained dashboard specification. No executable model output."""
+def provider_output(result, protocol):
+    """Read visible assistant text only. Reasoning, tool calls and raw errors stay out of CMI."""
+    check(not result.get('error'),'Sağlayıcı yanıtı tamamlamadı.')
+    try:
+        if protocol=='responses':
+            check(result.get('status')=='completed','Sağlayıcı yanıtı tamamlamadı.')
+            output=result['output']
+            check(all(i['type'] in ('reasoning','message') for i in output),'Beklenmeyen araç çağrısı.')
+            parts=[part for item in output if item['type']=='message' and item.get('role','assistant')=='assistant'
+                   for part in item['content']]
+            check(not any(p['type']=='refusal' for p in parts),'Model bu isteğe yanıt vermedi.')
+            texts=[p['text'] for p in parts if p['type']=='output_text']
+        elif protocol=='messages':
+            check(result.get('stop_reason') in ('end_turn','stop_sequence'),'Sağlayıcı yanıtı tamamlamadı.')
+            check(not any(p['type'].endswith('tool_use') for p in result['content']),'Beklenmeyen araç çağrısı.')
+            texts=[p['text'] for p in result['content'] if p['type']=='text']
+        else:
+            choice=result['choices'][0]
+            message=choice['message']
+            check(not (message.get('tool_calls') or message.get('function_call')),'Beklenmeyen araç çağrısı.')
+            check(not message.get('refusal'),'Model bu isteğe yanıt vermedi.')
+            check(choice.get('finish_reason','stop')=='stop','Sağlayıcı yanıtı tamamlamadı.')
+            content=message.get('content')
+            texts=[p['text'] for p in content if p['type']=='text'] if isinstance(content,list) else [content]
+        reply='\n'.join(text for text in texts if isinstance(text,str) and text.strip()).strip()
+    except (KeyError,TypeError,AttributeError,IndexError):
+        raise PublicError('API yanıtı analiz biçimiyle uyumlu değil.') from None
+    check(reply,'Model görünür bir metin yanıtı döndürmedi.')
+    return reply
+
+
+def responses_text(url, spec, instructions, task, *, schema=None, session=None):
+    body=dict(model=spec.model,store=False,max_output_tokens=3072,instructions=instructions,input=task)
+    if schema is not None:
+        body['text']={'format':dict(type='json_schema',name='cmi_result',strict=True,schema=schema)}
+    options=dict(key=spec.key,body=body)
+    if session:options['session']=session
+    return provider_output(request_json(url,**options),'responses')
+
+
+def go_text(spec,session,protocol,instructions,task):
     check_go(spec)
-    prompt=instructions+' Return a single JSON object matching this schema. '+json.dumps(schema)
-    body=dict(model=spec.model,max_tokens=2048,stream=False,messages=[
-        dict(role='system',content=prompt),dict(role='user',content=task)])
-    result=request_json(GO+'/openai/v1/chat/completions',key=spec.key,body=body,session=session)
+    if protocol=='responses':
+        return responses_text(GO_RESPONSES,spec,instructions,task,session=session)
+    if protocol=='messages':
+        body=dict(model=spec.model,max_tokens=3072,system=instructions,
+                  messages=[dict(role='user',content=task)])
+        return provider_output(request_json(GO_MESSAGES,key=spec.key,body=body,session=session),'messages')
+    # Go also exposes its text models through the documented Chat Completions translation.
+    body=dict(model=spec.model,max_tokens=3072,stream=False,messages=[
+        dict(role='system',content=instructions),dict(role='user',content=task)])
+    return provider_output(request_json(GO_COMPLETIONS,key=spec.key,body=body,session=session),'chat-completions')
+
+
+def unwrap(text):
+    fenced=re.fullmatch(r'\x60{3}(?:json|text|plaintext)?[ \t]*\r?\n(.*?)\r?\n[ \t]*\x60{3}',text.strip(),re.I|re.S)
+    return fenced[1].strip() if fenced else text.strip()
+
+
+def parse_json(text):
     try:
-        msg=result['choices'][0]['message']
-        check(not msg.get('tool_calls'),'Beklenmeyen araç çağrısı.')
-        raw=msg['content'].strip()
-        return json.loads(re.sub(r'^\x60{3}(?:json)?\s*|\s*\x60{3}$','',raw))
-    except (KeyError,TypeError,AttributeError,IndexError,json.JSONDecodeError):
+        return json.loads(unwrap(text))
+    except json.JSONDecodeError:
         raise PublicError('API yanıtı analiz biçimiyle uyumlu değil.') from None
 
 
-def api_explanation(spec,question,facts,focus,*,session=None,**context):
-    schema,instructions,task=explanation_prompt(question,facts,focus,**context)
+def api_chart(spec,topic,*,session=None,protocol=None):
+    from .assistant import CHART_TASKS
+    detail,allowed=CHART_TASKS[topic]
+    choices=sorted(allowed)
+    instructions='Choose a CMI dashboard chart. Return exactly one of: '+', '.join(choices)+'. No tools.'
     if spec.provider=='go':
-        instructions=('Build a CMI dashboard card as JSON. Bind fact to an existing dataset key and write its '
-                      'accessible explanatory caption in comment. '+instructions)
-        result=go_spec(spec,session,instructions,task,schema)
+        reply=go_text(spec,session,protocol,instructions,detail)
+        view=unwrap(reply).strip('`"').strip().lower()
+        if view not in allowed:
+            result=parse_json(reply)
+            view=result.get('view') if isinstance(result,dict) else result
+    else:
+        schema=dict(type='object',additionalProperties=False,required=['view'],
+                    properties=dict(view=dict(type='string',enum=choices)))
+        result=parse_json(responses_text(API+'/responses',spec,instructions,detail,schema=schema))
+        view=result.get('view') if isinstance(result,dict) else None
+    check(isinstance(view,str) and view in allowed,'Grafik seçilen konuya uygun değil')
+    return view
+
+
+def api_explanation(spec,question,facts,focus,*,session=None,protocol=None,**context):
+    if spec.provider=='go':
+        _,instructions,task=explanation_prompt(question,facts,focus,plain=True,**context)
+        instructions='Write the explanatory caption for a CMI dashboard card. '+instructions
+        reply=unwrap(go_text(spec,session,protocol,instructions,task))
+        # Older and compatible servers may still return the requested caption in a JSON envelope.
+        if reply.startswith('{'):
+            result=parse_json(reply)
+        else:
+            result=dict(fact=focus,comment=reply)
         return validate_explanation(result,facts)
-    body=dict(model=spec.model,store=False,max_output_tokens=2048,instructions=instructions,
-              input=task,text={'format':dict(type='json_schema',name='explanation',strict=True,schema=schema)})
-    result=request_json(API+'/responses',key=spec.key,body=body)
-    check(result.get('status')=='completed','API yanıtı tamamlanmadı. Otomatik tekrar yapılmadı.')
-    try:
-        texts=[part['text'] for item in result['output'] if item['type']=='message'
-               for part in item['content'] if part['type']=='output_text']
-        check(len(texts)==1,'Tek bir açıklama bekleniyor.')
-        return validate_explanation(json.loads(texts[0]),facts)
-    except (KeyError,TypeError,json.JSONDecodeError):
-        raise PublicError('API yanıtı analiz biçimiyle uyumlu değil.') from None
+    schema,instructions,task=explanation_prompt(question,facts,focus,**context)
+    return validate_explanation(parse_json(responses_text(API+'/responses',spec,instructions,task,schema=schema)),facts)
 
 
 class Session:
@@ -196,6 +355,8 @@ class Session:
         self.api=None
         self.codex={}
         self.chart='codex'
+        self.chart_model=''
+        self.go_protocol=None
         self.threads={}
         self.port=os.getenv('CMI_LOCAL_PORT')
         self.model=os.getenv('CMI_LOCAL_MODEL') if self.port else None
@@ -209,7 +370,7 @@ class Session:
 
     def public(self):
         return dict(provider=self.provider,limit=self.limit,used=self.used,ceiling=self.ceiling,
-                    revision=self.revision,port=self.port,chart=self.chart,codex=self.codex,api_model=self.api.model if self.api else None)
+                    revision=self.revision,port=self.port,chart=self.chart,chart_model=self.chart_model,codex=self.codex,api_model=self.api.model if self.api else None)
 
     def apply(self,spec):
         if spec.provider in REMOTE:
@@ -223,7 +384,9 @@ class Session:
             self.limit=0
         self.api=spec if spec.provider in ('openai','go') else None
         self.codex=dict(model=spec.model,effort=spec.effort) if spec.provider=='codex' else {}
-        self.chart=spec.chart or ('go' if spec.provider=='go' else 'codex')
+        self.chart=spec.chart or (spec.provider if spec.provider in REMOTE else 'codex')
+        self.chart_model=spec.chart_model
+        self.go_protocol=None
         self.threads.clear()
         if spec.provider=='local':
             self.model,self.port=spec.model,spec.port
@@ -231,6 +394,12 @@ class Session:
             self.model=self.port=None
         self.provider=spec.provider
         self.revision+=1
+
+    def go_route(self):
+        if self.go_protocol is None:
+            self.go_protocol=next((m['protocol'] for m in go_catalog() if m['id']==self.api.model),None)
+        check(self.go_protocol,'Model Go listesinde yok.')
+        return self.go_protocol
 
     def charge(self):
         check(self.left!=0,'Bu oturumda dış istek izni kalmadı.')

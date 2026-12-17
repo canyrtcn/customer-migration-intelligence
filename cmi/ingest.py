@@ -36,7 +36,7 @@ def workbook(data,limit=50_000_000):
     data.seek(0)
     return openpyxl.load_workbook(data,read_only=True,data_only=False,keep_links=False)
 
-def canonical(rows,dedup=False):
+def canonical(rows,dedup=False, *, require_purchase=True):
     seen={}
     invoices={}
     currency=None
@@ -74,12 +74,12 @@ def canonical(rows,dedup=False):
             counts[kind]+=1
             counts['net_minor']+=n
             out.append((user,order,t,a,n,kind=='purchase'))
-    check(any(x[-1] for x in out),'Uygun satış yok')
+    check(not require_purchase or any(x[-1] for x in out),'Uygun satış yok')
     counts['raw']=len(seen)+counts['identical']
     check(len(seen)==len(out)+counts['missing_id']+counts['non_activity'],'Satır dengesi')
     check(counts['raw_minor']==counts['net_minor']+counts['missing_minor']+counts['inactive_minor'],'Tutar dengesi')
     return out,dict(counts,currency=currency,customers=len({r[0] for r in out}),invoices=len(invoices),
-                    first=str(min(r[2] for r in out)),last=str(max(r[2] for r in out)))
+                    first=str(min(r[2] for r in out)) if out else None,last=str(max(r[2] for r in out)) if out else None)
 
 def read_table(path,dedup=False,delimiter=',',dmy=False):
     def convert(rows):

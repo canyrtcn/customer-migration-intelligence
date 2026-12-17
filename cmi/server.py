@@ -12,11 +12,11 @@ from .analytics import D
 from .ingest import check, PublicError
 from .assistant import answer,design,MODELS,local_tool
 from .export import package
-from .mcp import query
+from .integrations import Integration
 from .updates import Updater
-from .assistant import codex_explanation,intent,private,CHART_TASKS
+from .assistant import codex_explanation,intent,private
 from .insights import describe
-from .ai_settings import Session, Connection, inspect_connection, api_explanation, codex_models, go_spec
+from .ai_settings import Session, CatalogRequest, Connection, inspect_connection, api_explanation, provider_catalog, api_chart
 
 class Strict(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
@@ -67,7 +67,7 @@ class Install(Strict):
 class Revert(Strict):
     target:str=Field(max_length=24)
 class Designer(Strict):
-    provider:Literal['codex','gemini','deepseek','ember','go']
+    provider:Literal['codex','gemini','deepseek','ember','go','openai']
     ai_revision:int|None=None
     topic:Literal['migration','cohorts','model evaluation']
     resume:bool=False
@@ -85,6 +85,7 @@ def create(root,origin,secret):
     suggestions={}
     live=threading.Lock()
     job_lock=threading.Lock()
+    integration_lock=threading.Lock()
     ai=Session()
     def safe_error(ex):
         if isinstance(ex,PublicError):
@@ -130,14 +131,17 @@ def create(root,origin,secret):
         (root/'language').write_bytes(x.language.encode('ascii'))
         return x
 
-    @api.post('/api/models/codex')
-    def catalog():
+    @api.post('/api/models/{provider}')
+    def catalog(provider:Literal['codex','go','openai','local','gemini'],spec:CatalogRequest):
         check(live.acquire(False),'Devam eden model isteğini bekleyin.')
         try:
-            return codex_models()
+            return provider_catalog(provider,spec,ai)
+        except PublicError:
+            raise
         except Exception:
             raise PublicError('Model listesi alınamadı. Kimliği elle girebilirsiniz.') from None
         finally:live.release()
+
     @api.post('/unlock')
     async def unlock(r:Request):
         k=(await r.body()).decode()
@@ -150,11 +154,12 @@ def create(root,origin,secret):
     def current():
         state=ws.current()
         run=state['run']
-        return dict(**state,updates=updates.status(),
+        integrations=ws.integrations.public()
+        return dict(**state,updates=updates.status(),integrations=integrations,
                     resumable=[p for (r,p),sid in list(sessions.items()) if r==run and sid],
                     cached=[p+'/'+t for r,p,t in list(suggestions) if r==run],
-                    connections=[s for s in ['rest','sqlite'] if os.getenv('CMI_'+s.upper())],
-                    live=ai.left,ai=ai.public(),local_model=ai.model,providers=MODELS,external=bool(os.getenv('CMI_MCP_COMMAND')))
+                    connections=[kind for kind,mode in integrations['sources'].items() if mode!='off'],
+                    live=ai.left,ai=ai.public(),local_model=ai.model,providers=MODELS,external=integrations['mcp'] in ('operator','http'))
 
     @api.post('/api/ai/{operation}')
     async def connection(operation:Literal['check','configure'],request:Request):
@@ -276,7 +281,8 @@ def create(root,origin,secret):
                     if x.codex:
                         focus,comment=codex_explanation(*args,**ai.codex,**context)
                     else:
-                        focus,comment=api_explanation(ai.api,*args,session=sid,**context)
+                        protocol=ai.go_route() if x.go else None
+                        focus,comment=api_explanation(ai.api,*args,session=sid,protocol=protocol,**context)
                         check(ai.api.key.get_secret_value() not in comment,'Model yorumu denetimi geçemedi')
                     check(ws.current()['run']==x.run,'Sürüm değişti')
                     result['comment']=comment
@@ -341,8 +347,8 @@ def create(root,origin,secret):
             check(x.run==run,'Sürüm değişti')
             check(current['data']['source'] in ('demo','uci'),'Özel veri alanında dış çağrı kapalı')
             check(x.ai_revision in (None,ai.revision),'AI ayarları değişti. Sayfayı yenileyin.')
-            if x.provider=='go':
-                check(ai.provider=='go' and x.ai_revision==ai.revision,'OpenCode Go API anahtarı gerekli.')
+            if x.provider in ('go','openai'):
+                check(ai.provider==x.provider and x.ai_revision==ai.revision,'Grafik için etkin bir API bağlantısı gerekli.')
             key=(run,x.provider,x.topic)
             if key in suggestions and not x.resume:
                 ws.audit('cache',run,x.provider)
@@ -355,13 +361,12 @@ def create(root,origin,secret):
             ws.audit('provider',run,x.provider)
             t=time.monotonic()
             try:
-                if x.provider=='go':
-                    prompt,allowed=CHART_TASKS[x.topic]
-                    schema=dict(type='object',additionalProperties=False,required=['view'],
-                                properties=dict(view=dict(type='string',enum=sorted(allowed))))
-                    result=go_spec(ai.api,secrets.token_hex(16),'Build a CMI chart specification. No tools.',prompt,schema)
-                    check(isinstance(result,dict) and set(result)=={'view'} and result['view'] in allowed,'Geçersiz grafik')
-                    answer,sid=result['view'],None
+                if x.provider in ('go','openai'):
+                    origin=ai.go_route() if x.provider=='go' else None
+                    answer=api_chart(ai.api,x.topic,session=secrets.token_hex(16),protocol=origin)
+                    sid=None
+                elif x.provider=='gemini':
+                    answer,sid=design(x.provider,x.topic,old,model=ai.chart_model)
                 elif x.provider=='codex':
                     answer,sid=design(x.provider,x.topic,old,**ai.codex)
                 else:
@@ -376,13 +381,29 @@ def create(root,origin,secret):
             suggestions[key]=dict(view=answer,session=bool(sid))
             return dict(**suggestions[key],cached=False)
         finally:live.release()
+    @api.post('/api/integrations/{operation}')
+    def integration(operation:Literal['check','save','disconnect'],spec:Integration):
+        check(integration_lock.acquire(False),'Bağlantı işlemi sürüyor.')
+        try:
+            if operation=='disconnect':
+                ws.integrations.disconnect(spec.kind)
+                detail={}
+            elif operation=='check':
+                detail=ws.integrations.probe(spec)
+            else:
+                detail=ws.integrations.save(spec)
+            ws.audit('integration-'+operation,ws.current()['run'],spec.kind)
+            info=ws.integrations.public()
+            return dict(info=info,detail=detail,connections=[k for k,v in info['sources'].items() if v!='off'])
+        finally:integration_lock.release()
+
     @api.post('/api/mcp')
     def mcp():
-        args=os.getenv('CMI_MCP_COMMAND')
-        if args:check(os.getenv('CMI_MCP_SHA256'),'Onaylı şema gerekli')
-        ws.audit('mcp',ws.current()['run'],'external' if args else 'demo')
-        return query(json.loads(args) if args else None,os.getenv('CMI_MCP_TOOL','snapshot'),
-                     os.getenv('CMI_MCP_SHA256'))
+        check(integration_lock.acquire(False),'Bağlantı işlemi sürüyor.')
+        try:
+            ws.audit('mcp',ws.current()['run'],ws.integrations.public()['mcp'])
+            return ws.integrations.snapshot()
+        finally:integration_lock.release()
     @api.post('/api/export/{run}')
     def export(run:str):
         s=ws.current()

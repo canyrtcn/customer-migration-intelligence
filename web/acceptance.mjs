@@ -228,7 +228,7 @@ try{
  await click('Kaliteyi incele');await click('Vazgeç')
  await click('Kaliteyi incele');await done()
  await click('Deneyler')
- await page.locator('input[type=number]').fill('40')
+ await page.getByRole('spinbutton',{name:'Aktif kabul edilen en uzun süre (gün)'}).fill('40')
  await click('Önizle');await done()
  await label('Veri sürümü').selectOption('uci')
  await done()

@@ -8,6 +8,7 @@ const paths:Record<string,string>={
  matrix:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
  cohort:'M4 4v16h17M8 15v-4m5 4V6m5 9V9',
  models:'M3 18l6-7 4 3 8-10m-6 0h6v6',
+ integrations:'M9 7l3-3a5 5 0 0 1 7 7l-3 3M15 17l-3 3a5 5 0 0 1-7-7l3-3M9 15l6-6',
  sources:'M3 6c0-5 18-5 18 0s-18 5-18 0v12c0 5 18 5 18 0V6M3 12c0 5 18 5 18 0',
  history:'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2',
  report:'M5 2h10l4 5v15H5zM9 8h3m-3 5h6m-6 4h6',

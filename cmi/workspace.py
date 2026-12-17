@@ -3,7 +3,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from .analytics import D,analyze,demo
 from .ingest import check,read_table
-from .connectors import sql,remote
+from .integrations import Integrations
 
 BUNDLED=Path(__file__).with_name('data')
 def encode(x):
@@ -18,6 +18,7 @@ class Workspace:
         self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
         self.lock=threading.Lock()
         self.cache={}
+        self.integrations=Integrations()
         self.jobs={}
         with self.conn() as c:
             c.executescript("""
@@ -69,8 +70,7 @@ class Workspace:
     def collect(self,source,path=None,dedup=False,delimiter=',',dmy=False):
         if source in ('csv','xlsx'):return read_table(path,dedup,delimiter,dmy)
         check(not dedup and not dmy and delimiter==',','Dosya kuralı')
-        if source=='sqlite':return sql(os.environ['CMI_SQLITE'])
-        if source=='rest':return remote(os.environ['CMI_REST'],os.getenv('CMI_REST_TOKEN',''))
+        if source in ('sqlite','rest'):return self.integrations.collect(source)
         raise ValueError('Kaynak')
 
     def stage(self,source,start,end,path=None,gaps=(),dedup=False,delimiter=',',dmy=False):
