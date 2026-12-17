@@ -1,4 +1,5 @@
 <script lang="ts">
+ import {t,locale,percent} from './i18n'
  import Help from './Help.svelte'
  import Icon from './Icon.svelte'
  export let data:any
@@ -8,10 +9,10 @@
  export let ask:()=>void
  let columns=12
  let units='rate'
- const number=(n:number)=>n.toLocaleString('tr-TR')
- const pct=(n:number)=>'%'+(100*n).toLocaleString('tr-TR',{maximumFractionDigits:2})
+ const number=(n:number)=>n.toLocaleString($locale)
+ const pct=(n:number)=>$percent((100*n).toLocaleString($locale,{maximumFractionDigits:2}))
  const month=(s:string,n:number)=>{const d=new Date(s);d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10)}
- const label=(s:string)=>new Date(s+'T00:00:00').toLocaleDateString('tr-TR',{month:'short',year:'numeric'})
+ const label=(s:string)=>new Date(s+'T00:00:00').toLocaleDateString($locale,{month:'short',year:'numeric'})
  $: cells=new Map<string,number>(data.cohorts.map(([a,b,n]:[string,string,number])=>[a+b,n]))
  $: groups=[...new Set<string>(data.cohorts.map((r:any)=>r[0]))].filter(f=>month(f,1)<=cutoff)
  function makeRows(g:string[],map:Map<string,number>,end:string,gaps:string[][]){
@@ -35,37 +36,37 @@
  }
  function choose(f:string,n:number){first=f;offset=n}
 </script>
-<h2>İlk alışverişten sonra kimler geri geldi?
- <Help title="Kohort ve geri dönüş" meaning="Bir kohort, ilk alışverişini aynı ayda gördüğümüz kişilerden oluşur. Başlangıç grubundaki her kişi ayda bir kez sayılır." formula="Dönüş oranı = o ay alışveriş yapan grup üyesi ÷ başlangıçtaki kişi sayısı × 100" example={current&&selected?.valid?number(selected.n)+' ÷ '+number(current.size)+' × 100 = '+pct(selected.rate)+'. Sonraki ayın paydası da aynı kalır.':''}/>
+<h2>{$t("Who came back after their first purchase?","İlk alışverişten sonra kimler geri geldi?")}
+ <Help title={$t("Cohorts and repeat purchases","Kohort ve geri dönüş")} meaning={$t("A cohort groups people by the month of their first observed purchase. Count each person at most once per follow-up month.","Bir kohort, ilk alışverişini aynı ayda gördüğümüz kişilerden oluşur. Başlangıç grubundaki her kişi ayda bir kez sayılır.")} formula={$t("Repeat rate = original members who bought that month ÷ starting group size × 100","Dönüş oranı = o ay alışveriş yapan grup üyesi ÷ başlangıçtaki kişi sayısı × 100")} example={current&&selected?.valid?number(selected.n)+' ÷ '+number(current.size)+' × 100 = '+pct(selected.rate)+$t(". Next month uses the same denominator.",". Sonraki ayın paydası da aynı kalır."):''}/>
 </h2>
-<p>Her satır aynı ayda başlayan bir gruptur. +1 ilk alışverişten sonraki ayı, +2 ikinci ayı gösterir. Bir ayı atlayan kişi sonraki ay yine sayılabilir.</p>
+<p>{$t("Each row follows people who started in the same month. +1 is the following month and +2 is the second month. Someone can skip a month and return later.","Her satır aynı ayda başlayan bir gruptur. +1 ilk alışverişten sonraki ayı, +2 ikinci ayı gösterir. Bir ayı atlayan kişi sonraki ay yine sayılabilir.")}</p>
 {#if current&&selected?.valid}
 <div class="readout">
- <div><span class="eyebrow">{label(first)} · +{offset} ay</span>
+ <div><span class="eyebrow">{label(first)} · +{offset} {$t("months","ay")}</span>
  <strong>{pct(selected.rate)}</strong></div>
- <div class="explain"><b>{number(current.size)} kişiden {number(selected.n)} kişi {label(selected.at)} döneminde yeniden alışveriş yaptı.</b>
- <div class="fine">{#if current.size<30}Grup küçük. Tek kişi oranı {(100/current.size).toLocaleString('tr-TR',{maximumFractionDigits:2})} yüzde puan değiştirir.{:else}Bu ay alışveriş yapmayan {number(current.size-selected.n)} kişi daha sonra geri dönebilir.{/if}</div></div>
- <button on:click={ask}><Icon name="ai"/>Hücreyi yorumla</button>
+ <div class="explain"><b>{$t(`Of ${number(current.size)} customers, ${number(selected.n)} bought again in ${label(selected.at)}.`,`${number(current.size)} kişiden ${number(selected.n)} kişi ${label(selected.at)} döneminde yeniden alışveriş yaptı.`)}</b>
+ <div class="fine">{#if current.size<30}{$t("Small group. One person changes the rate by","Grup küçük. Tek kişi oranı")} {(100/current.size).toLocaleString($locale,{maximumFractionDigits:2})} {$t("percentage points.","yüzde puan değiştirir.")}{:else}{$t("Customers who skipped this month can return later. The remaining","Bu ay alışveriş yapmayan")} {number(current.size-selected.n)} {$t("people are still part of the cohort.","kişi daha sonra geri dönebilir.")}{/if}</div></div>
+ <button on:click={ask}><Icon name="ai"/>{$t("Interpret cell","Hücreyi yorumla")}</button>
 </div>
 {/if}
 {#if rows.length}
 <div class="chartHead">
- <div class="bar"><button class:chosen={units==='rate'} on:click={()=>units='rate'}>Oran</button><button class:chosen={units==='count'} on:click={()=>units='count'}>Kişi sayısı</button></div>
- <div class="bar"><span>Az</span><i aria-hidden="true"></i><span>Çok</span>
- <select aria-label="Takip süresi" bind:value={columns} on:change={e=>{if(e.currentTarget.selectedIndex===0&&offset>6)offset=1}}><option value={6}>6 ay</option><option value={12}>12 ay</option></select></div>
+ <div class="bar"><button class:chosen={units==='rate'} on:click={()=>units='rate'}>{$t("Rate","Oran")}</button><button class:chosen={units==='count'} on:click={()=>units='count'}>{$t("Customer count","Kişi sayısı")}</button></div>
+ <div class="bar"><span>{$t("Low","Az")}</span><i aria-hidden="true"></i><span>{$t("High","Çok")}</span>
+ <select aria-label={$t("Follow-up window","Takip süresi")} bind:value={columns} on:change={e=>{if(e.currentTarget.selectedIndex===0&&offset>6)offset=1}}><option value={6}>{$t("6 months","6 ay")}</option><option value={12}>{$t("12 months","12 ay")}</option></select></div>
 </div>
-<div class="table cohorts"><table aria-label="Kohortların aylık dönüşü"><thead><tr><th scope="col">İlk ay</th><th scope="col">Grup</th>{#each Array(columns) as _,i}<th class:axis={i+1===offset} scope="col">+{i+1}</th>{/each}</tr></thead>
+<div class="table cohorts"><table aria-label={$t("Monthly cohort return rates","Kohortların aylık dönüşü")}><thead><tr><th scope="col">{$t("First month","İlk ay")}</th><th scope="col">{$t("Group","Grup")}</th>{#each Array(columns) as _,i}<th class:axis={i+1===offset} scope="col">+{i+1}</th>{/each}</tr></thead>
 <tbody>{#each rows as r}
 <tr><th scope="row" class:axis={r.f===first}>{label(r.f)}</th><td>{number(r.size)}</td>
 {#each r.values.slice(0,columns) as cell,i}
 <td>{#if cell.valid}
- <button class:selected={first===r.f&&offset===i+1} aria-pressed={first===r.f&&offset===i+1} aria-label={label(r.f)+' grubu, +'+(i+1)+' ay, '+number(cell.n)+' kişi, '+pct(cell.rate)}
+ <button class:selected={first===r.f&&offset===i+1} aria-pressed={first===r.f&&offset===i+1} aria-label={label(r.f)+$t(" cohort, +"," grubu, +")+(i+1)+$t(" months, "," ay, ")+number(cell.n)+$t(" customers, "," kişi, ")+pct(cell.rate)}
  title={label(cell.at)+' · '+cell.n+' / '+r.size+' · '+pct(cell.rate)}
  style:background={'rgba(0,47,167,'+(.025+cell.rate*.95)+')'} style:color={cell.rate>.56?'white':'#10182b'} on:click={()=>choose(r.f,i+1)}>{units==='count'?number(cell.n):pct(cell.rate)}</button>
-{:else}<span class="empty" title="Takip tamamlanmadı veya veri boşluğu var">—</span>{/if}</td>
+{:else}<span class="empty" title={$t("Incomplete follow-up or coverage gap","Takip tamamlanmadı veya veri boşluğu var")}>—</span>{/if}</td>
 {/each}</tr>{/each}</tbody></table></div>
-<p class="fine">Bir hücre seçerek kişi sayısını ve hesaplamayı inceleyin. Renk geri dönüş oranını gösterir. Çizgi, takibin eksik olduğu anlamına gelir. %0 ise o ay alışveriş görülmediğini belirtir.</p>
-{:else}<p class="warn">Seçilen tarihe kadar tam bir kohort izlenemedi. Kapsamı ve varsa geç kayıtları kontrol edin.</p>{/if}
+<p class="fine">{$t("Select a cell to see counts and the calculation. Color represents the return rate. A dash means follow-up is incomplete. 0% means the full month was observed and no purchases occurred.","Bir hücre seçerek kişi sayısını ve hesaplamayı inceleyin. Renk geri dönüş oranını gösterir. Çizgi, takibin eksik olduğu anlamına gelir. %0 ise o ay alışveriş görülmediğini belirtir.")}</p>
+{:else}<p class="warn">{$t("No complete cohort at the selected date. Check data coverage and late records.","Seçilen tarihe kadar tam bir kohort izlenemedi. Kapsamı ve varsa geç kayıtları kontrol edin.")}</p>{/if}
 <style>
 .readout{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:16px 18px;border-left:3px solid var(--blue);background:var(--wash);margin:18px 0}
 .readout strong{display:block;font-size:26px;letter-spacing:-1px;line-height:1.2}

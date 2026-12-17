@@ -83,7 +83,7 @@ For an alternate environment, set `$env:CMI_HOME` to the absolute path of the pr
 CMI_HOME="${CMI_HOME:-$PWD/.local}" .venv/bin/python -m cmi.server
 ```
 
-Confirm that the dashboard loads when the browser is available. A fresh workspace opens **Sentetik kart**. An existing workspace may open its last data version. Preserve it. On a headless machine, run with `--no-browser` in the user's own terminal and let them open the single-use loopback URL. Keep the service bound to loopback.
+Confirm that the dashboard loads when the browser is available. A fresh workspace opens **Synthetic cards** in English. Selecting **TR** changes the label to **Sentetik kart** and saves the language for that workspace. An existing workspace may open its last data version. Preserve it. On a headless machine, run with `--no-browser` in the user's own terminal and let them open the single-use loopback URL. Keep the service bound to loopback.
 
 Report the installation path, Python and CMI versions, dependency check, smoke-test result, browser status, and the exact restart command. Explain that **Ctrl+C** in the server terminal stops the app. If the agent cannot keep a process running, give the tested launch command and state that the user must start it in their own terminal.
 

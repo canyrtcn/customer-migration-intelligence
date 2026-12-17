@@ -150,19 +150,19 @@ def models(data,ctx):
 def intent_key(text):
     t=normalize(text)
     for key,pattern in [
-        ('axes',r'satir|sutun|kolon|tabloyu|eksen|nasil oku'),
+        ('axes',r'rows?|columns?|axes|satir|sutun|kolon|tabloyu|eksen|nasil oku'),
         ('auc',r'roc|auc'),('brier',r'brier'),('lift',r'lift|risk listesi'),
-        ('decision',r'basarili|neden.*(gec|dogrula|kabul)|hangisi daha iyi|guvenebilir|kabul edildi'),
-        ('math',r'formul|hesaplan|matematik|payda|nasil bul|yuzde puan'),
-        ('returns',r'geri donus'),('segments',r'gruplar ne|segmentler|h ve a'),
-        ('next',r'neye bak|sonraki adim|ne yap|inceleyeyim|ne oner'),
-        ('infer',r'cikarim|neden boyle|ne sonuc|yorumla|sonuc cikar|nasil yorum|onemli|ne anlama|peki neden'),
-        ('read',r'analiz et|analiz yap|analiz ettir|bunu incele|bu ne\b|ozetle|acikla|anlat|ne demek|ne gor|ne ifade|bu hucre|bu ay|bu oran|kac kisi|kalibrasyon|ne oldu|karsilastir')
+        ('decision',r'trust|decision|basarili|neden.*(gec|dogrula|kabul)|hangisi daha iyi|guvenebilir|kabul edildi'),
+        ('math',r'calculat|denominator|math|formul|hesaplan|matematik|payda|nasil bul|yuzde puan'),
+        ('returns',r'return rate|reactivat|geri donus'),('segments',r'what are the groups|segments|gruplar ne|segmentler|h ve a'),
+        ('next',r'next|neye bak|sonraki adim|ne yap|inceleyeyim|ne oner'),
+        ('infer',r'infer|interpret|takeaway|conclu|insight|cikarim|neden boyle|ne sonuc|yorumla|sonuc cikar|nasil yorum|onemli|ne anlama|peki neden'),
+        ('read',r'explain|summari|compare|how many|what happened|group grew|analy[sz]e|analiz et|analiz yap|analiz ettir|bunu incele|bu ne\b|ozetle|acikla|anlat|ne demek|ne gor|ne ifade|bu hucre|bu ay|bu oran|kac kisi|kalibrasyon|ne oldu|karsilastir')
     ]:
         if re.search(pattern,t):return key
 
 
-def describe(data, text, date, run, ctx, force=False):
+def describe(data, text, date, run, ctx, force=False, *, language='tr'):
     if intent(text)=='denied':return None
     key=intent_key(text)
     if not key and not force:return None
@@ -173,15 +173,25 @@ def describe(data, text, date, run, ctx, force=False):
     if ctx.view=='cohort' and ctx.first:
         first=D.fromisoformat(ctx.first)
         dates=[ctx.first,str(month(first,ctx.offset))]
-    labels=[normalize(name(D.fromisoformat(d))) for d in dates]
+    from . import english
+    en=language=='en'
+    months=english.MONTHS if en else MONTHS
+    labels=[normalize(months[D.fromisoformat(d).month-1]) for d in dates]
     t=normalize(text)
     # "aralık" also means a range, especially in a calibration question.
     if ctx.view=='models':t=re.sub(r'\baralik\b(?!\s+\d{4})','',t)
     if (any(not any(d.startswith(token) for d in dates) for token in re.findall(r'\b\d{4}-\d\d(?:-\d\d)?\b',t))
-        or any(re.search(r'\b'+normalize(word)+r'\b',t) and not any(normalize(word) in label for label in labels) for word in MONTHS)):
-        return dict(action='clarify',message='Sorduğunuz ay seçili değil. İlgili ayı veya hücreyi seçip tekrar sorun.',evidence=' · '.join(dates))
+        or any(re.search(r'\b'+normalize(word)+r'\b',t) and not any(normalize(word) in label for label in labels) for word in months if not (en and word=='May' and 'may ' in t and not re.search(r'\bmay \d{4}',t)))):
+        return dict(action='clarify',message='Select the requested month or cell before asking about it.' if en else 'Sorduğunuz ay seçili değil. İlgili ayı veya hücreyi seçip tekrar sorun.',evidence=' · '.join(dates))
     evidence=f'{run} / {date}'
-    if ctx.view=='cohort':
+    if en:
+        facts=english.facts_for(data,m,ctx)
+        if ctx.view=='cohort' and ctx.first:evidence+=f' / {ctx.first[:7]} +{ctx.offset}'
+        if ctx.view=='models':
+            evidence=f"{run} / {ctx.task} / {ctx.period or 'test'}"
+            if ctx.band is not None:evidence+=f' / {20*ctx.band}–{20*(ctx.band+1)}%'
+        if ctx.selected:evidence+=' / '+ctx.selected
+    elif ctx.view=='cohort':
         facts=cohort(data,date,ctx)
         if ctx.first:evidence+=f' / {ctx.first[:7]} +{ctx.offset}'
     elif ctx.view=='models':
@@ -199,6 +209,6 @@ def describe(data, text, date, run, ctx, force=False):
         if ctx.selected:evidence+=' / '+ctx.selected
     if not key:key='read'
     if key not in facts and key in ('auc','brier','lift') and not force:
-        return dict(action='clarify',message='Bu ölçü için Deneyler bölümündeki 60 gün alışveriş yapmama analizinden bir test ayı seçin.',evidence=evidence)
+        return dict(action='clarify',message='Choose a 60-day inactivity test month in Experiments for this metric.' if en else 'Bu ölçü için Deneyler bölümündeki 60 gün alışveriş yapmama analizinden bir test ayı seçin.',evidence=evidence)
     if key not in facts:key='read'
     return dict(action='explain',message=facts[key],evidence=evidence,facts=facts,focus=key)

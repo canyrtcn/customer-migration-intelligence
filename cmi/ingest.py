@@ -8,9 +8,13 @@ import openpyxl
 
 FIELDS = 'event_id customer invoice at kind amount currency available'.split()
 UCI_HASH='572e36277c2390fbfde10664750731e0a86f55e33470d91919085f0408e67bfb'
+class PublicError(ValueError):
+    """Only fixed application messages may be surfaced to the dashboard."""
+
+
 def check(ok,msg):
     if not ok:
-        raise ValueError(msg)
+        raise PublicError(msg)
 
 def db():
     return duckdb.connect(config={'threads':2, 'memory_limit':'512MB',
@@ -23,7 +27,7 @@ def money(x):
         check(v.is_finite() and abs(v)<10**10 and v.as_tuple().exponent>=-6,'Tutar hassasiyeti')
         return int((v*100).quantize(Decimal(1),rounding=ROUND_HALF_UP))
     except InvalidOperation:
-        raise ValueError('Geçersiz tutar') from None
+        raise PublicError('Geçersiz tutar') from None
 
 def workbook(data,limit=50_000_000):
     with zipfile.ZipFile(data) as z:
@@ -89,7 +93,7 @@ def read_table(path,dedup=False,delimiter=',',dmy=False):
                 for k in (3,7):
                     if isinstance(values[k],str) and values[k]:
                         try:values[k]=dt.datetime.strptime(values[k],'%d.%m.%Y').isoformat()
-                        except ValueError:raise ValueError('GG.AA.YYYY gerekli') from None
+                        except ValueError:raise PublicError('GG.AA.YYYY gerekli') from None
             yield values
     check(delimiter in (',',';'),'Ayırıcı')
     path=Path(path)

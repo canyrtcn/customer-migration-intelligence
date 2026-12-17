@@ -3,19 +3,20 @@ from pathlib import Path
 from typing import Literal
 import json,os,sys,secrets,threading,tempfile,webbrowser,socket,time,subprocess,re
 from fastapi import FastAPI, Request, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response,JSONResponse,FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel,ConfigDict,Field
 from .workspace import Workspace,uid
 from .analytics import D
-from .ingest import check
+from .ingest import check, PublicError
 from .assistant import answer,design,MODELS,local_tool
 from .export import package
 from .mcp import query
 from .updates import Updater
-from .assistant import CODEX_EFFORT,codex_explanation,intent
+from .assistant import codex_explanation,intent,private,CHART_TASKS
 from .insights import describe
-from .ai_settings import Session, Connection, inspect_connection, api_explanation
+from .ai_settings import Session, Connection, inspect_connection, api_explanation, codex_models, go_spec
 
 class Strict(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
@@ -44,7 +45,14 @@ class Context(Strict):
     task:Literal['migration','inactivity']='inactivity'
     period:str=Field(default='',max_length=10)
     band:int|None=Field(default=None,ge=0,le=4)
+class ClearChat(Strict):
+    conversation:str=Field(pattern='^[a-f0-9]{32}$')
+class Language(Strict):
+    language:Literal['en','tr']
 class Question(Strict):
+    language:Literal['en','tr']='tr'
+    conversation:str=Field(default='',pattern='^[a-f0-9]{32}$')
+    go:bool=False
     context:Context|None=None
     codex:bool=False
     openai:bool=False
@@ -59,7 +67,8 @@ class Install(Strict):
 class Revert(Strict):
     target:str=Field(max_length=24)
 class Designer(Strict):
-    provider:Literal['codex','gemini','deepseek','ember']
+    provider:Literal['codex','gemini','deepseek','ember','go']
+    ai_revision:int|None=None
     topic:Literal['migration','cohorts','model evaluation']
     resume:bool=False
     cached_only:bool=False
@@ -77,6 +86,18 @@ def create(root,origin,secret):
     live=threading.Lock()
     job_lock=threading.Lock()
     ai=Session()
+    def safe_error(ex):
+        if isinstance(ex,PublicError):
+            msg=str(ex)
+            if len(msg)<112 and not any(c in msg for c in "'/\\") and not private(msg) and not (
+                    ai.api and ai.api.key.get_secret_value() in msg):
+                return msg
+        return 'İşlem reddedildi. Kapsam, şema ve yetkileri inceleyin.'
+
+    @api.exception_handler(RequestValidationError)
+    async def invalid(request,exc):
+        return JSONResponse({'detail':'Parametreleri veya erişimi kontrol edin.'},422)
+
     @api.middleware('http')
     async def safe(req:Request,call_next):
         if req.headers.get('host')!=origin.split('//')[1] or req.headers.get('origin',origin)!=origin:
@@ -91,13 +112,32 @@ def create(root,origin,secret):
                 return Response(status_code=413)
         try:res=await call_next(req)
         except Exception as ex:
-            msg=str(ex) if type(ex)==ValueError and len(str(ex))<80 and "'" not in str(ex) else 'İşlem reddedildi. Kapsam, şema ve yetkileri inceleyin.'
-            res=JSONResponse({'detail':msg},400)
+            res=JSONResponse({'detail':safe_error(ex)},400)
         res.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
             'Content-Security-Policy':"default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"})
         return res
     @api.get('/')
-    def index():return FileResponse(folder/'index.html')
+    def index():
+        page=(folder/'index.html').read_text(encoding='utf8')
+        try:
+            if (root/'language').read_bytes()==b'tr':
+                page=page.replace('lang="en"','lang="tr"',1)
+        except OSError:pass
+        return Response(page,media_type='text/html')
+
+    @api.post('/api/language')
+    def language(x:Language):
+        (root/'language').write_bytes(x.language.encode('ascii'))
+        return x
+
+    @api.post('/api/models/codex')
+    def catalog():
+        check(live.acquire(False),'Devam eden model isteğini bekleyin.')
+        try:
+            return codex_models()
+        except Exception:
+            raise PublicError('Model listesi alınamadı. Kimliği elle girebilirsiniz.') from None
+        finally:live.release()
     @api.post('/unlock')
     async def unlock(r:Request):
         k=(await r.body()).decode()
@@ -110,7 +150,7 @@ def create(root,origin,secret):
     def current():
         state=ws.current()
         run=state['run']
-        return dict(**state,updates=updates.status(),codex_effort=CODEX_EFFORT,
+        return dict(**state,updates=updates.status(),
                     resumable=[p for (r,p),sid in list(sessions.items()) if r==run and sid],
                     cached=[p+'/'+t for r,p,t in list(suggestions) if r==run],
                     connections=[s for s in ['rest','sqlite'] if os.getenv('CMI_'+s.upper())],
@@ -127,11 +167,13 @@ def create(root,origin,secret):
         check(live.acquire(False),'Devam eden model isteğini bekleyin.')
         try:
             spec.validate_fields(ai)
-            if spec.provider=='openai':
-                check(ai.ceiling>0,'Dış istekler başlatma ayarıyla kapalı.')
+            if spec.provider in ('openai','go'):
+                check(ai.ceiling != 0,'Dış istekler başlatma ayarıyla kapalı.')
             if operation=='check':
                 return dict(message=await run_in_threadpool(inspect_connection,spec))
             await run_in_threadpool(ai.apply,spec)
+            sessions.clear()
+            suggestions.clear()
             return dict(ai=ai.public(),live=ai.left,local_model=ai.model)
         finally:live.release()
 
@@ -177,7 +219,7 @@ def create(root,origin,secret):
                 target=ws.execute(x.id,x.fingerprint,stop)
                 ws.jobs[job]=('done',target,None)
             except Exception as ex:
-                ws.jobs[job]=('failed',str(ex) if type(ex)==ValueError else 'İşlem tamamlanamadı',None)
+                ws.jobs[job]=('failed',safe_error(ex),None)
         with job_lock:
             check(not any(v[0]=='running' for v in list(ws.jobs.values())),'Devam eden iş var')
             if len(ws.jobs)>=80:ws.jobs.pop(next(iter(ws.jobs)))
@@ -189,47 +231,69 @@ def create(root,origin,secret):
     @api.post('/api/stop/{key}')
     def cancel(key:str):
         if ws.jobs[key][2]:ws.jobs[key][2].set()
+    @api.post('/api/chat/clear')
+    def clear_chat(x:ClearChat):
+        check(live.acquire(False),'Devam eden model isteğini bekleyin.')
+        try:
+            for key in list(ai.threads):
+                if key[0]==x.conversation:del ai.threads[key]
+            return Response(status_code=204)
+        finally:live.release()
+
     @api.post('/api/ask')
     def ask(x:Question):
         s=ws.current()
         check(x.run==s['run'],'Eski sürüm')
-        check(sum([x.local_model,x.codex,x.openai])<=1,'Tek bir model seçin')
-        check(not re.search(r'(?:sk-|ghp_|bearer\s)[A-Za-z0-9_-]{10,}',x.text,re.I),
-              'Anahtarınızı sohbete yazmayın. AI Ayarları bölümünü kullanın.')
+        check(sum([x.local_model,x.codex,x.openai,x.go])<=1,'Tek bir model seçin')
+        check(not private(x.text) and not (ai.api and ai.api.key.get_secret_value() in x.text),
+              'Dosya yolu, anahtar veya özel bilgi yazmayın.')
         def check_revision():
             check(x.ai_revision in (None,ai.revision),'AI ayarları değişti. Sayfayı yenileyin.')
         check_revision()
         classify=x.local_model and intent(x.text)=='clarify'
-        result=describe(s['data'],x.text,x.date,x.run,x.context,x.codex or x.openai or classify) if x.context else None
-        if result and result['action']=='clarify':return result
-        if x.codex or x.openai:
+        result=describe(s['data'],x.text,x.date,x.run,x.context,x.codex or x.openai or x.go or classify,language=x.language) if x.context else None
+        if result and result['action']=='clarify':
+            result['router']='scope'
+            return result
+        if x.codex or x.openai or x.go:
             check(intent(x.text)!='denied','Bu istek izin dışı. Kişisel veri veya komut göndermeyin.')
             check(result and x.run in ('demo','uci'),'Dış yorum yalnız hazır demo ve UCI analizlerinde açık.')
-            provider='openai' if x.openai else 'codex'
+            provider='go' if x.go else 'openai' if x.openai else 'codex'
             check(live.acquire(False),'Bekleyin')
             try:
                 check_revision()
-                if x.openai:
-                    check(ai.api and x.api_consent and x.ai_revision==ai.revision,'API ayarını ve ücret onayını kontrol edin.')
+                if x.openai or x.go:
+                    check(ai.api and ai.provider==provider and x.api_consent and x.ai_revision==ai.revision,'API ayarını ve ücret onayını kontrol edin.')
                 else:
-                    check(ai.api is None,'ChatGPT bağlantısını AI Ayarları bölümünden etkinleştirin.')
+                    check(ai.api is None and (ai.provider=='codex' or ai.revision==0),'ChatGPT bağlantısını AI Ayarları bölümünden etkinleştirin.')
                 ai.charge()
                 ws.audit('provider',x.run,provider+' / explain')
                 try:
                     args=(x.text,result['facts'],result['focus'])
-                    focus,result['comment']=api_explanation(ai.api,*args) if x.openai else codex_explanation(*args)
-                    result['router']=provider
+                    thread=(x.conversation,x.run,x.date,x.context.model_dump_json(),x.language,provider)
+                    sid,history=ai.threads.get(thread,(secrets.token_hex(16),[]))
+                    context=dict(language=x.language,history=history)
+                    if x.codex:
+                        focus,comment=codex_explanation(*args,**ai.codex,**context)
+                    else:
+                        focus,comment=api_explanation(ai.api,*args,session=sid,**context)
+                        check(ai.api.key.get_secret_value() not in comment,'Model yorumu denetimi geçemedi')
+                    check(ws.current()['run']==x.run,'Sürüm değişti')
+                    result['comment']=comment
+                    if x.conversation:
+                        if thread not in ai.threads and len(ai.threads)>=24:
+                            ai.threads.pop(next(iter(ai.threads)))
+                        turn=dict(question=x.text,fact=focus,comment=comment)
+                        ai.threads[thread]=(sid,(history+[turn])[-3:])
+                    result.update(router=provider,live=ai.left,used=ai.used)
                     result['message']=result['facts'][focus]
                     result['focus']=focus
                 except Exception as ex:
                     ws.audit('provider-failed',x.run,provider+' / '+type(ex).__name__)
-                    if type(ex)==ValueError and str(ex) in ('Model yorumu denetimi geçemedi','Geçersiz kanıt'):
-                        check(ws.current()['run']==x.run,'Sürüm değişti')
-                        result.pop('facts')
-                        result['warning']='Model yorumu doğrulanamadı. Aşağıda yalnızca hesaplanan sonuç gösteriliyor.'
-                        return result
+                    if isinstance(ex,ValueError) and str(ex) in ('Model yorumu denetimi geçemedi','Geçersiz kanıt'):
+                        raise PublicError('Model yanıtı doğrulanamadı. Soruyu yeniden ifade edin.') from None
                     if isinstance(ex,subprocess.TimeoutExpired):
-                        raise ValueError('Codex zaman aşımına uğradı. İstek tekrarlanmadı.') from None
+                        raise PublicError('Codex zaman aşımına uğradı. İstek tekrarlanmadı.') from None
                     raise
                 check(ws.current()['run']==x.run,'Sürüm değişti')
             finally:live.release()
@@ -246,7 +310,8 @@ def create(root,origin,secret):
                     result['message']=result['facts'][key]
                     result['router']='local'
                 elif classify:
-                    return dict(action='clarify',message='Bu soru için seçili analizde uygun bir bulgu bulunamadı.')
+                    return dict(action='clarify',router='local',message='No relevant evidence in the selected analysis.'
+                                  if x.language=='en' else 'Bu soru için seçili analizde uygun bir bulgu bulunamadı.')
             finally:live.release()
         if result:
             result.pop('facts')
@@ -262,6 +327,9 @@ def create(root,origin,secret):
                 proposal=local_tool(x.text,ai.port,ai.model)
             finally:live.release()
         a=answer(s['data'],x.text,x.date,x.run,proposal)
+        if x.language=='en':
+            from .english import command
+            a['message']=command(a,s['data'],x.date)
         ws.audit('local',x.run,a['action'])
         return a
     @api.post('/api/chart')
@@ -272,19 +340,32 @@ def create(root,origin,secret):
             run=current['run']
             check(x.run==run,'Sürüm değişti')
             check(current['data']['source'] in ('demo','uci'),'Özel veri alanında dış çağrı kapalı')
+            check(x.ai_revision in (None,ai.revision),'AI ayarları değişti. Sayfayı yenileyin.')
+            if x.provider=='go':
+                check(ai.provider=='go' and x.ai_revision==ai.revision,'OpenCode Go API anahtarı gerekli.')
             key=(run,x.provider,x.topic)
             if key in suggestions and not x.resume:
                 ws.audit('cache',run,x.provider)
                 return dict(**suggestions[key],cached=True)
             check(not x.cached_only,'Önbellek artık geçerli değil')
-            check(ai.left>0,'Dış çağrı kapalı')
+            check(ai.left!=0,'Dış çağrı kapalı')
             old=sessions.get((run,x.provider)) if x.resume else None
             if x.resume:check(x.provider in ('deepseek','ember') and old,'Uygun oturum yok')
             ai.charge()
             ws.audit('provider',run,x.provider)
             t=time.monotonic()
             try:
-                answer,sid=design(x.provider,x.topic,old)
+                if x.provider=='go':
+                    prompt,allowed=CHART_TASKS[x.topic]
+                    schema=dict(type='object',additionalProperties=False,required=['view'],
+                                properties=dict(view=dict(type='string',enum=sorted(allowed))))
+                    result=go_spec(ai.api,secrets.token_hex(16),'Build a CMI chart specification. No tools.',prompt,schema)
+                    check(isinstance(result,dict) and set(result)=={'view'} and result['view'] in allowed,'Geçersiz grafik')
+                    answer,sid=result['view'],None
+                elif x.provider=='codex':
+                    answer,sid=design(x.provider,x.topic,old,**ai.codex)
+                else:
+                    answer,sid=design(x.provider,x.topic,old)
             except Exception as ex:
                 ws.audit('provider-failed',run,x.provider+' / '+type(ex).__name__)
                 raise

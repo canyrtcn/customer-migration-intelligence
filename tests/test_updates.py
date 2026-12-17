@@ -48,7 +48,7 @@ def wheel(ver, extra=None):
 class Registry:
     def __init__(self):
         self.repo = dict(private=True, visibility="private", full_name=REPOSITORY, id=REPOSITORY_ID)
-        self.release("1.3.0")
+        self.release("1.4.0")
         self.downloads = 0
 
     def release(self, v, extra=None):
@@ -136,7 +136,7 @@ class Releases(unittest.TestCase):
 
     def test_invalid_layout(self):
         for name in ["cmi/../../outside.py", "intruder.pth", "cmi/Features./a.py", "cmi\\evil.py"]:
-            self.registry.release("1.3.0", name)
+            self.registry.release("1.4.0", name)
             with self.assertRaises(ValueError):
                 self.u.install(self.u.inspect()["token"])
         self.assertIsNone(state(self.u.store)["current"])
@@ -147,11 +147,11 @@ class Releases(unittest.TestCase):
         self.assertEqual(self.registry.downloads, 0)
         info = self.u.install(plan["token"])
         self.assertEqual(info["running"], BASE)
-        self.assertEqual(info["target"], "1.3.0")
-        self.assertEqual(resolve(self.u.store, state(self.u.store)["current"])[0], "1.3.0")
+        self.assertEqual(info["target"], "1.4.0")
+        self.assertEqual(resolve(self.u.store, state(self.u.store)["current"])[0], "1.4.0")
         with self.assertRaises(ValueError):
             self.u.rollback("1.1.9")
-        self.assertEqual(self.u.rollback("1.3.0")["target"], BASE)
+        self.assertEqual(self.u.rollback("1.4.0")["target"], BASE)
 
     def test_corrupt_install(self):
         self.u.install(self.u.inspect()["token"])
@@ -172,24 +172,28 @@ class Releases(unittest.TestCase):
             self.assertEqual(c.post(path + "install", json={"url": "other"}).status_code, 422)
             token = c.post(path + "check").json()["token"]
             self.assertEqual(
-                c.post(path + "install", json={"token": token}).json()["target"], "1.3.0"
+                c.post(path + "install", json={"token": token}).json()["target"], "1.4.0"
             )
             self.assertEqual(
-                c.post(path + "rollback", json={"target": "1.3.0"}).json()["target"], BASE
+                c.post(path + "rollback", json={"target": "1.4.0"}).json()["target"], BASE
             )
             self.assertEqual(c.get("/api/state").json()["run"], "demo")
 
 
 class Codex(unittest.TestCase):
-    def run_fake(self, view, auth="Logged in using ChatGPT"):
+    def run_fake(self, view, auth="Logged in using ChatGPT", **options):
         calls = []
 
         def fake(args, **kw):
             calls.append(args)
             if args[1] == "login":
                 return SimpleNamespace(returncode=0, stdout="", stderr=auth)
-            self.assertEqual(args[args.index("-m") + 1], "gpt-6.2-sol")
-            self.assertIn("model_reasoning_effort=medium", args)
+            if options:
+                self.assertEqual(args[args.index("-m") + 1], options["model"])
+                self.assertIn("model_reasoning_effort="+options["effort"], args)
+            else:
+                self.assertNotIn("-m", args)
+                self.assertFalse(any("model_reasoning_effort" in a for a in args))
             self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
             self.assertIn("--ephemeral", args)
             self.assertNotIn("OPENAI_API_KEY", kw["env"])
@@ -203,9 +207,10 @@ class Codex(unittest.TestCase):
             patch("cmi.assistant.exe", return_value="mock"),
             patch("subprocess.run", side_effect=fake),
         ):
-            return design("codex", "migration"), len(calls)
+            return design("codex", "migration", **options), len(calls)
 
-    def test_chatgpt_medium(self):
+    def test_chatgpt_choice(self):
+        self.assertEqual(self.run_fake({"view":"matrix"}, model="example-model",effort="high"), (("matrix", None),2))
         self.assertEqual(self.run_fake({"view": "flow"}), (("flow", None), 2))
 
     def test_unrelated_and_extra_fields(self):

@@ -55,3 +55,7 @@ aside .fine{display:block;font-size:12px;line-height:1.45;color:var(--muted)}
 @media(max-height:700px){.prompts{max-height:72px;overflow:auto}.chat-title{padding:10px 16px}.chat-bottom{padding:9px 12px}}
 @media(max-width:420px){.top .bi span{display:none}.top .bar button{padding-inline:8px}.top select{min-width:90px;width:100px;padding-inline:5px}.top .bar{gap:5px}}
 @media(max-width:660px){.chat-bottom form input{font-size:16px}.top .bar{flex-wrap:wrap}}
+header select.language{flex:none;width:62px;padding:5px;font-weight:600;color:var(--blue)}
+.engine strong{font-size:14px}.engine .fine{line-height:1.4}
+.chat-message{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:480px){header{padding:0 6px;gap:4px}header select.language{width:46px;padding:3px}header .brand svg{display:none}header .brand{padding:0}header .primary{padding:6px}header .primary svg{display:none}}

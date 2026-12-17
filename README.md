@@ -46,7 +46,7 @@ AGENTS.md dosyasını izle. İşletim sistemime uygun eksik araçları ve bağı
 canlı AI çağrılarını etkinleştirme. Test sonucunu, yeniden açma ve kapatma komutlarını yaz.
 ```
 
-Sağ üstten **UCI Online Retail II** örneğini seçip onaylayın. **Geçiş matrisi** ekranında 1 Aralık 2011 tarihini açın. D satırında H ve A sütunlarına dönen 15 ve 402 müşteri, toplam 417 geri dönüşü verir. **Kohortlar** bölümünde tekrar alışverişi, **Deneyler** bölümünde tahmin hatalarını inceleyebilirsiniz.
+Türkçe arayüz için üst çubuktan **TR** seçin. Sağ üstten **UCI Online Retail II** örneğini seçip onaylayın. **Geçiş matrisi** ekranında 1 Aralık 2011 tarihini açın. D satırında H ve A sütunlarına dönen 15 ve 402 müşteri, toplam 417 geri dönüşü verir. **Kohortlar** bölümünde tekrar alışverişi, **Deneyler** bölümünde tahmin hatalarını inceleyebilirsiniz.
 
 </details>
 
@@ -75,15 +75,15 @@ The app opens in your browser. Keep the terminal open and press **Ctrl+C** to st
 
 ## Explore the demo
 
-The interface is in Turkish. Select **UCI Online Retail II** in the upper-right data selector, confirm the switch, and choose **1 December 2011**.
+The interface opens in English. The **EN / TR** selector remembers the language for this workspace. Use the **?** beside a result to see its meaning and calculation. Select **UCI Online Retail II** in the upper-right data selector, confirm the switch, and choose **1 December 2011**.
 
 | Question | Where to look | What to check |
 |---|---|---|
-| How did the portfolio change? | **Portföy akışı** | Follow a Sankey link. The 191 first observations are counted separately from existing customers. |
-| Where did inactive customers go? | **Geçiş matrisi** | Select D → A. The cell shows 402 people. The denominator stays at 3,179 even after filtering. |
-| When did a cohort buy again? | **Kohortlar** | Of 951 customers first observed in December 2009, 333 purchased in January. Each later month uses the same starting group. |
-| Can we trust the forecast? | **Deneyler** | Compare validation and test errors, then inspect predicted and observed rates within each risk band. |
-| How can others review the result? | **Yönetici raporu** and **BI** | Save a report view, print it, or export the aggregate tables with a manifest. |
+| How did the portfolio change? | **Portfolio flow** | Follow a Sankey link. The 191 first observations are counted separately from existing customers. |
+| Where did inactive customers go? | **Transition matrix** | Select D → A. The cell shows 402 people. The denominator stays at 3,179 even after filtering. |
+| When did a cohort buy again? | **Cohorts** | Of 951 customers first observed in December 2009, 333 purchased in January. Each later month uses the same starting group. |
+| Can we trust the forecast? | **Experiments** | Compare validation and test errors, then inspect predicted and observed rates within each risk band. |
+| How can others review the result? | **Executive report** and **BI** | Save a report view, print it, or export the aggregate tables with a manifest. |
 
 ### How to read the segments
 
@@ -125,7 +125,7 @@ See the [snapshot and flow calculations](cmi/analytics.py) and [model selection 
 
 ## Bring your own data
 
-Open **Veri kaynakları** and preview the quality checks before approving an import. For this example use **2024-01-01** as the inclusive start and **2024-07-01** as the exclusive end. The short sample exercises segmentation and includes a refund.
+Open **Data sources** and preview the quality checks before approving an import. For this example use **2024-01-01** as the inclusive start and **2024-07-01** as the exclusive end. The short sample exercises segmentation and includes a refund.
 
 ```csv
 event_id,customer,invoice,at,kind,amount,currency,available
@@ -151,16 +151,23 @@ See [input validation](cmi/ingest.py) and the [source connectors](cmi/connectors
 
 ## AI and integration boundaries
 
-Try **Analist → `D → A geçiş matrisi` → İşleme git** to open the matching transition. On the synthetic portfolio, try `40 gün yap` to preview a different activity threshold. Approval creates a separate analysis version. **İşlem geçmişi** lets you return to an earlier version.
+Try **Analyst → `D → A transition matrix` → Open action** with built-in explanations. On the synthetic portfolio, try `Set threshold to 40 days` to preview a different activity threshold. Approval creates a separate analysis version. **Activity log** lets you return to an earlier version.
+
+Open **AI settings** to choose the response source and chart model. The app starts with built-in explanations and requires confirmation for each external message.
+
+- **ChatGPT · Codex** uses the signed-in client. Choose **List my models** to read the [Codex model catalog](https://learn.chatgpt.com/docs/app-server) and reasoning options, or enter a model ID. Automatic leaves model and reasoning selection to the client.
+- **OpenCode Go** accepts a Go API key and model ID. It builds JSON analysis cards and chart suggestions. Connection checks read the [Go usage and model endpoints](https://opencode.ai/docs/console/go/). Generation uses a conversation-specific session header. Check your workspace's paid overage setting before use. Catalog presence does not establish generation access.
+- **OpenAI API** needs a separate key and a model with structured output support. API billing is independent of ChatGPT. A **local model** can select a built-in explanation or operation through a loopback server with tool calling.
+- **Privacy** · External explanations are available only for the two bundled examples. The approved request includes the current question, aggregate evidence and up to three previous exchanges for that selection. Changing settings resets the context. Use **Clear chat** to discard the current conversation. Keep personal details out of prompts. Keys stay in server memory until replaced, disconnected or stopped. External services apply their own retention policies.
 
 - **Analysis** · Python and DuckDB compute the metrics. The assistant maps requests to a bounded set of operations. A change requires an explicit, single-use approval tied to the current data version.
-- **Model access** · The default workflow makes no external model calls. Optional chart suggestions use a fixed question. The application limits requests per session. Provider billing and token limits are separate.
+- **Request limits** · An optional session cap applies to chat and chart generation together. An explicit `CMI_LIVE_REQUESTS` sets the operator ceiling. Zero disables external generation. With both limits unset the selected provider's own quotas apply. A failed request or exhausted limit leaves the chosen provider in place.
 - **MCP** · `cmi-mcp demo` and `cmi-mcp uci` expose read-only `snapshot`, `migration`, and `evaluation` tools over stdio for the packaged examples. The MCP client can retrieve aggregate counts from a configured server.
 - **BI** · The ZIP contains eight CSV tables covering segment definitions, counts, transitions, flows, cohorts, forecasts, actuals, and evaluation. `manifest.json` records the run, policy, row counts, and SHA-256 digests. Import the CSVs into Power BI or another BI tool.
 
 The application serves a single user on loopback. The start commands above use `.local` unless `CMI_HOME` is set. Approved imports and SQLite history persist there without application-level encryption. Use de-identified data and protect the workspace.
 
-**Updates** · The **Güncellemeler** screen checks [private GitHub releases](https://github.com/canyrtcn/customer-migration-intelligence/releases) through an authenticated GitHub CLI. After your approval, the updater verifies the package and activates it on restart. You can switch back to the previous application version.
+**Updates** · The **Updates** screen checks [private GitHub releases](https://github.com/canyrtcn/customer-migration-intelligence/releases) through an authenticated GitHub CLI. After your approval, the updater verifies the package and activates it on restart. You can switch back to the previous application version.
 
 ## Engineering and reproducibility
 

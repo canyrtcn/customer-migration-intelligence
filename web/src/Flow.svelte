@@ -1,4 +1,5 @@
 <script lang="ts">
+ import {t,locale,percent} from './i18n'
 import {onMount} from 'svelte'
 import {init,use,type ECharts} from 'echarts/core'
 import {SankeyChart} from 'echarts/charts'
@@ -9,7 +10,7 @@ export let snapshot:any
 export let selected=''
 export let choose:(s:string)=>void
 let host:HTMLDivElement,chart:ECharts
-const labels=['Yüksek aktif','Aktif','Soğuyan','Hareketsiz','İlk gözlem','Yeniden izlenen','Kapanış','İzlem kaybı']
+const labels=[$t("Highly active","Yüksek aktif"),$t("Active","Aktif"),$t("Cooling","Soğuyan"),$t("Dormant","Hareketsiz"),$t("First seen","İlk gözlem"),$t("Reobserved","Yeniden izlenen"),$t("Closed","Kapanış"),$t("Lost to follow-up","İzlem kaybı")]
 const colors=['#002FA7','#3167DF','#7799E1','#45556F','#93A1BC','#A7B0C5','#222','gray']
 function draw(c:ECharts,m:any,pick:string){
   if(!c||!m.matrix)return
@@ -30,12 +31,12 @@ function draw(c:ECharts,m:any,pick:string){
   const nodes=[...counts].sort().map(([name,n])=>{
     const i=Number(name[1]),left=name[0]==='a'
     return {name,depth:left?0:1,itemStyle:{color:colors[i]},label:{position:left?'left':'right',distance:tiny?6:12,
-     formatter:(tiny?'HACD'[i]||labels[i].split(' ')[0]:labels[i])+'\n'+n.toLocaleString('tr-TR')}}
+     formatter:(tiny?'HACD'[i]||labels[i].split(' ')[0]:labels[i])+'\n'+n.toLocaleString($locale)}}
   })
   const margin=tiny?56:112
   c.setOption({animation:false,
     tooltip:{trigger:'item',renderMode:'richText',confine:true,formatter:(x:any)=>x.data.source?
-     labels[+x.data.source[1]]+' → '+labels[+x.data.target[1]]+'   '+x.data.value+' kişi':labels[+x.name[1]]+'   '+counts.get(x.name)+' kişi'},
+     labels[+x.data.source[1]]+' → '+labels[+x.data.target[1]]+'   '+x.data.value+$t(" customers"," kişi"):labels[+x.name[1]]+'   '+counts.get(x.name)+$t(" customers"," kişi")},
     series:[{type:'sankey',animation:false,top:20,bottom:22,left:margin,right:margin,nodeWidth:10,nodeGap:30,layoutIterations:0,
      draggable:false,label:{color:'#17223A',fontSize:tiny?11:13,fontFamily:'Helvetica Neue, Arial',lineHeight:17,fontWeight:600},
      emphasis:{focus:'adjacency',lineStyle:{opacity:.75}},data:nodes,links:edges,lineStyle:{curveness:.56}}]})
@@ -49,4 +50,4 @@ onMount(()=>{
 })
 $: draw(chart,snapshot,selected)
 </script>
-<div bind:this={host} class="sankey" role="img" aria-label="İki ay arasındaki müşteri akışları. Sayılar geçiş tablosunda da bulunur."></div>
+<div bind:this={host} class="sankey" role="img" aria-label={$t("Customer flows between two months. See the transition table for counts.","İki ay arasındaki müşteri akışları. Sayılar geçiş tablosunda da bulunur.")}></div>
