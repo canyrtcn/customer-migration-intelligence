@@ -1,0 +1,41 @@
+name: Verify local app
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  wheel:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CMI_LIVE_REQUESTS: "0"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - run: npm run check
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - run: python -m pip wheel . --no-deps -w dist
+      - run: python -m pip install --only-binary=:all: dist/customer_migration_intelligence-1.1.0-py3-none-any.whl
+      - run: python -m unittest discover -s tests
+      - run: python tests/installed.py
+      - if: runner.os == 'Linux'
+        run: node web/provider-check.mjs
+      - if: runner.os == 'Linux'
+        run: node web/acceptance.mjs

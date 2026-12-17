@@ -1,0 +1,17 @@
+<script lang="ts">
+export let name:string
+const paths:Record<string,string>={
+ updates:'M3 12a9 9 0 1 1 2.64 6.36M3 6v6h6m3-5v10m-4-4 4 4 4-4',
+ flow:'M3 3v18M21 3v18M3 6c8 0 10 10 18 10M3 17c7 0 11-12 18-12',
+ matrix:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ cohort:'M4 4v16h17M8 15v-4m5 4V6m5 9V9',
+ models:'M3 18l6-7 4 3 8-10m-6 0h6v6',
+ sources:'M3 6c0-5 18-5 18 0s-18 5-18 0v12c0 5 18 5 18 0V6M3 12c0 5 18 5 18 0',
+ history:'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2',
+ report:'M5 2h10l4 5v15H5zM9 8h3m-3 5h6m-6 4h6',
+ ai:'M13 2c0 7 2 10 9 10-7 0-9 3-9 10 0-7-3-10-10-10 7 0 10-3 10-10ZM4 2v5M2 4.5h4',
+ download:'M12 2v14m-5-5 5 5 5-5M3 17v4h18v-4',
+ save:'M6 3h12v18l-6-5-6 5z',close:'M5 5l14 14M5 19 19 5',send:'M3 11 21 3l-7 18-3-8-8-2zm8 2L21 3',
+}
+</script>
+<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d={paths[name]}/></svg>

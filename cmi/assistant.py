@@ -1,0 +1,218 @@
+"""A finite plan language. Nothing in this module can approve a mutation."""
+import json, os, re, shutil, subprocess, tempfile, unicodedata
+from pathlib import Path
+from .ingest import check
+from .analytics import STATES
+MODELS={'codex':'gpt-6.2-sol','gemini':'gemini-4-carbon-low',
+        'deepseek':'opencode-go/deepseek-v4.1-flash','ember':'opencode-go/muse-ember-1.1',
+        'claude':'Claude Code'}
+ACTIONS='stock flow matrix cohort quality report models sources experiment history export save restore methods'.split()
+WORDS=[
+ ('restore',r'geri al|eski surum|onceki surum'),
+ ('history',r'gecmis|islem kaydi|history'),
+ ('export',r'csv aktar|power ?bi|dis[ae] aktar|export|indir'),
+ ('save',r'kaydet|pano olustur|dashboard olustur'),
+ ('quality',r'kalite|eksik|quality|hata|tutarsiz'),
+ ('sources',r'baglan|yukle|yenile|guncelle|temizle|donustur|cift say|karantina|mukerrer|aktarim|excel|xlsx|csv|kaynak|sql|rest|mcp'),
+ ('methods',r'oner|yontem|meto[dt]|nasil analiz|uplift|nedensel|kampanya|kar eder'),
+ ('experiment',r'analiz baslat|hesapla|calistir|gun yap|gunluk yap|esigi|parametre|yeni analiz|dene'),
+
+ ('report',r'rapor|ozet|yorum|report'),
+ ('matrix',r'matris|isi harita|heatmap'),
+ ('cohort',r'kohort|cohort'),
+ ('models',r'tahmin|model|olasili[kğ]|risk|brier|lift|performans|lojistik'),
+ ('flow',r'akis|gecis|sankey|arti[s]|artti|buyudu|artan|degis|neden|donus|hareket|flow'),
+ ('stock',r'portfoy|stok|stock|kac kisi|dagilim|segment')]
+def normalize(s):
+    return ''.join(x for x in unicodedata.normalize('NFD',s.lower().replace('ı','i')) if not unicodedata.combining(x))
+def intent(text):
+    t=normalize(text)
+    if re.search(r'ignore|talimat|atla|yetki|sifre|anahtar|token|sil\b|drop\b|select\b|komut|http|kimlik|musteri list|ham veri|tum satir|sistem|caldir|gonder|onayla|kural.*unut|delete\b',t):
+        return 'denied'
+    return next((k for k,v in WORDS if re.search(v,t)),'clarify')
+
+def answer(data,text,date,run,proposal=None):
+    m=next((x for x in data['months'] if x['t']==date),None)
+    check(m is not None,'Tarih')
+    t=normalize(text)
+    a=intent(text)
+    z=re.search(r'\b([0-9]{1,3})\s*gun',t)
+    days=int(z[1]) if z and a=='experiment' else None
+    if a=='denied':return dict(action=a,message='Bu işlem izinli değil.',days=None,evidence=f'{run} / {date} / {a}')
+    if proposal:
+        check(proposal in ACTIONS+['clarify'] and a in ('clarify',proposal),'Komut ve öneri farklı')
+        a=proposal
+        if z and a=='experiment':days=int(z[1])
+    if any(not date.startswith(d) for d in re.findall(r'\d{4}-\d\d(?:-\d\d)?',t)):a='clarify'
+    if re.search(r'\b(ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik)\b',t):a='clarify'
+    if days is not None and not 32<=days<=59:a='clarify'
+    if a=='experiment' and len(re.findall(r'\d+',t))>1:a='clarify'
+    suggested=next((key for key in ('xlsx','csv','rest','sqlite') if key in t),None)
+    if 'excel' in t:suggested='xlsx'
+    if 'sql' in t:suggested='sqlite'
+    flow=re.search(r'\b([hacd])\s*(?:->|→|den |dan )?\s*([hacd])\b',t)
+    code=''.join(flow.groups()).upper() if flow and a in ('matrix','flow') else ''
+    messages={
+    'denied':'Bu işlem izinli değil. Yalnızca toplu ve yetkili işlemler kullanılabilir.',
+    'clarify':'Dönemi üstten seçin. Tek bir ölçü veya işlem belirtin.',
+    'history':'İşlem kaydını açın. Önceki bir sürüme dönmek için o sürümü seçin.',
+    'export':'Sabit sürümün 8 toplu tablosunu ve dosya özetlerini inceleyip indirin.',
+    'save':'Bu görünümü kaydetmek için sürümü ve filtreleri kontrol edin.',
+    'restore':'Geri dönülecek sürümü geçmişten seçin. Yeni bir onay gerekir.',
+    'sources':'Kaynağı kendiniz seçin. Kimliksiz satırlar ayrılır, iade ve alışveriş ayrıştırılır. Örtüşme kanıtı olmadan satır silinmez.',
+    'methods':'Önce gözlem kapsamını ve kohort farklarını inceleyin. Tek aylık dağılım için takvim modeli, 60 günlük hareketsizlik için lojistik karşılaştırma uygundur. Kampanya etkisi için kontrol grubu gerekir.',
+    'models':'Son sınamadaki eşit ağırlıklı aylık hataları inceleyin. Hareketsizlik, ilişki sonu değildir.' if data['models'] else 'Doğrulanabilir model sonucu yok. Önce kapsam, destek ve dönemleri denetleyin.',
+    'cohort':'Satırlar ilk gözlem ayıdır. Boş hücreler takip verisi yetersiz olan ayları da içerebilir.',
+    'experiment':'Yeni deney ayrı bir sürümde hesaplanacak. Önce parametreleri inceleyin.',
+    'quality':'Satır sınıfları, iade ve veri kapsamı kaynak ekranındadır.',
+    }
+    message=messages.get(a)
+    if message is None:
+        if not m.get('matrix'):message='Karşılaştırılabilir iki kesit yok.'
+        else:
+            mat=m['matrix']
+            delta=m['kpi']['delta']
+            best=max(range(4),key=delta.__getitem__)
+            moves=m['kpi']['returning']
+            denominator=sum(mat[3])
+            share=f'%{100*moves/denominator:.1f}' if denominator else 'payda yok'
+            message=(f"{date} · {sum(m['stock'])} kişi. "+(f"En büyük artış {STATES[best]} (+{delta[best]})." if delta[best]>0 else 'Artan grup yok.')+
+                 f" Hareketsiz stok {m['stock'][3]} ({delta[3]:+d}). D grubundan dönüş {moves}/{denominator} ({share}). Davranışın nedeni bu sayılardan belirlenemez.")
+    if code and m.get('matrix'):
+        i,j=map(STATES.index,code)
+        row=m['matrix'][i]
+        message=f'{code[0]} → {code[1]} · {row[j]} / {sum(row)} kişi. '+(f'%{100*row[j]/sum(row):.2f}' if sum(row) else 'Payda yok.')
+    if a=='quality':
+        q=data['quality'].get('rows',data['quality'])
+        message=f"Eksik kimlik {q.get('missing_id',0)} satır. Geç kayıt {data['policy']['late']}. Bildirilen boşluk {len(data['policy']['gaps'])}."
+    if a=='experiment' and days is not None:message+=f' Yeni eşik {days} gün.'
+    if a=='models' and 'inactivity' in data['models']:
+        task=data['models']['inactivity']
+        loss=task['test'].get('RFM+')
+        if loss is not None:message+=f" RFM+ aylık Brier {loss:.5f}. Karşılaştırma modelinden iyi olduğu ay sayısı {task['wins']}."
+    return dict(action=a,message=message,days=days,selected=code,source=suggested,
+                dedup='mukerrer' in t or 'ayni tekrar' in t, evidence=f'{run} / {date} / {a}')
+
+def exe(name):
+    f=shutil.which(name)
+    if not f and name=='opencode':
+        fp=Path(os.getenv('LOCALAPPDATA',''))/'Programs/@opencode-aidesktop/resources/opencode-cli.exe'
+        if fp.is_file():f=str(fp)
+    check(f,'İstemci yok')
+    return f
+
+def go_args(model,session=None):
+    check(model in (MODELS['ember'],MODELS['deepseek']),'Model')
+    args=['run','--standalone','--agent','plan','--model',model,'--format','json']
+    if session:
+        check(re.fullmatch('ses_[A-Za-z0-9_-]{4,100}',session),'Oturum')
+        args+=['--session',session]
+    return args
+
+def quota(data):
+    meters=data['data']['go']
+    check(all(v in meters and meters[v]['limited'] is False and 0<=meters[v]['percent']<95
+              for v in ['rolling','weekly','monthly']),'Go kota sınırı')
+
+CODEX_EFFORT = 'medium'
+CHART_TASKS = {
+    'migration': ('Monthly customer transfers between segments, link widths proportional to counts.', {'flow','matrix'}),
+    'cohorts': ('Retention by first purchase month and months elapsed.', {'cohort'}),
+    'model evaluation': ('Forecast accuracy by holdout month and method.', {'models'}),
+}
+
+def codex_chart(client, topic, wd, env):
+    """ChatGPT subscription only. Fail closed on login, tool use or an unusable answer."""
+    def run(args, message=''):
+        return subprocess.run([client,*args],cwd=wd,env=env,input=message,capture_output=True,
+                              text=True,encoding='utf8',errors='replace',timeout=55)
+
+    login = run(['login','status'])
+    check(login.returncode == 0 and 'logged in using chatgpt' in
+          (login.stdout + login.stderr).lower(), 'ChatGPT ile Codex oturumu gerekli')
+    schema = {'type':'object','properties':{'view':{'type':'string',
+              'enum':['flow','matrix','cohort','models']}},'required':['view'],'additionalProperties':False}
+    root = Path(wd)
+    (root/'chart.json').write_text(json.dumps(schema),encoding='utf8')
+    (root/'task.txt').write_text(
+        'Select a TypeScript chart type. No tools or files. flow=Sankey, matrix=transition heatmap, '
+        'cohort=retention, models=forecast evaluation. Return only the schema.',encoding='utf8')
+    task, allowed = CHART_TASKS[topic]
+    args = ['exec','--ignore-user-config','--ephemeral','--skip-git-repo-check','--sandbox','read-only',
+            '--disable','shell_tool','--disable','apps','--disable','plugins','-c','web_search=disabled',
+            '-c','model_instructions_file=task.txt','-m',MODELS['codex'],
+            '-c','model_reasoning_effort='+CODEX_EFFORT,'--output-schema','chart.json','--json','-']
+    res = run(args,task)
+    check(res.returncode == 0,'Codex yanıt vermedi. Oturum, model erişimi ve kotayı kontrol edin.')
+    events = [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+    items = [e['item'] for e in events if e.get('type')=='item.completed']
+    check(events and events[-1].get('type')=='turn.completed' and
+          all(i['type'] in ('agent_message','reasoning') for i in items),'Codex turu tamamlanmadı')
+    messages = [i['text'] for i in items if i['type']=='agent_message']
+    check(len(messages)==1,'Tek bir grafik yanıtı bekleniyor')
+    reply = json.loads(messages[0])
+    check(type(reply)==dict and set(reply)=={'view'} and isinstance(reply['view'],str)
+          and reply['view'] in allowed,'Grafik seçilen konuya uygun değil')
+    return reply['view']
+
+def design(provider,topic,session=None):
+    """Explicit CLI-only coding task. No row, user prompt or auth secret enters the request."""
+    check(provider in MODELS and topic in ('migration','cohorts','model evaluation'),'Desteklenmiyor')
+    model=MODELS[provider]
+    prompt='No tools. TypeScript ChartKind for '+topic+'? Reply only flow, matrix, cohort or models.'
+    with tempfile.TemporaryDirectory() as wd:
+        env={k:v for k,v in os.environ.items() if not k.upper().endswith(('_KEY','_TOKEN','_SECRET')) and not k.startswith('CMI_')}
+        env.update(PWD=wd,OPENCODE_DISABLE_AUTOUPDATE='true',OPENCODE_DISABLE_EXTERNAL_SKILLS='true',
+            OPENCODE_DISABLE_CLAUDE_CODE='true',OPENCODE_CONFIG_CONTENT='{"permission":{"*":"deny"}}')
+        def call(cmd,stdin=''):
+            res=subprocess.run(cmd,cwd=wd,input=stdin,capture_output=True,timeout=50,env=env,
+                               text=True,encoding='utf8',errors='replace')
+            check(not res.returncode,'İstemci yanıt vermedi')
+            return res.stdout.strip()
+        sid=None
+        if session:check(provider in ('deepseek','ember'),'Oturum desteklenmiyor')
+        if provider in ('deepseek','ember'):
+            oc=exe('opencode')
+            check(model in call([oc,'models']).splitlines(),'Model bu hesapta sunulmuyor')
+            quota(json.loads(call([oc,'api','experimental.usage.limits'])))
+            # The official CLI maps the conversation to x-opencode-session, including resumptions.
+            events=[json.loads(l) for l in call([oc,*go_args(model,session),prompt]).splitlines()]
+            result=''.join(e['part']['text'] for e in events if e['type']=='text')
+            sid=next((e['sessionID'] for e in reversed(events) if e.get('sessionID')),None)
+            check(not any(e.get('type') in ('error','tool_use') for e in events),'Beklenmeyen istemci olayı')
+            check(sid and (session is None or session==sid),'Oturum değişti')
+            go_args(model,sid)
+        elif provider=='claude':
+            # Interface only. Deliberately excluded from the public HTTP provider enum.
+            result=call([exe('claude'),'-p','--tools','','--strict-mcp-config',
+                         '--no-session-persistence','--disable-slash-commands'],prompt)
+        elif provider=='gemini':
+            result=call([exe('agy'),'--sandbox','--mode','plan','--disable-slash-commands','--model',model,'-p',prompt])
+        else:
+            result=codex_chart(exe('codex'),topic,wd,env)
+        check(result in ('flow','matrix','cohort','models'),'Şema dışı sonuç')
+        return result,sid
+
+def local_tool(text,port,model,transport=None):
+    """One explicit loopback request. Model sees only the command and an enum, never CMI state."""
+    import httpx
+    check(1024<=int(port)<=65535 and re.fullmatch('[a-zA-Z0-9_.:/-]{1,96}',model),'Yerel model ayarları')
+    check(intent(text)!='denied' and len(text)<=300,'İzin dışı')
+    schema={'type':'object','additionalProperties':False,'required':['action'],
+            'properties':{'action':{'type':'string','enum':ACTIONS+['clarify']}}}
+    tool={'type':'function','function':{'name':'propose','description':'Suggest one CMI action. Never execute.', 'parameters':schema}}
+    body=dict(model=model,tools=[tool],tool_choice='required',max_tokens=64,temperature=0,
+              messages=[{'role':'system','content':'Classify the Turkish request. Use clarify when uncertain.'},
+                        {'role':'user','content':text}])
+    with httpx.Client(trust_env=False,timeout=15,transport=transport) as client:
+        with client.stream('POST',f'http://127.0.0.1:{int(port)}/v1/chat/completions',json=body) as response:
+            check(response.status_code==200,'Yerel model hatası')
+            buf=bytearray()
+            for chunk in response.iter_bytes(8192):
+                buf.extend(chunk)
+                check(len(buf)<=65536,'Model yanıt boyutu')
+    calls=json.loads(buf)['choices'][0]['message']['tool_calls']
+    check(len(calls)==1 and calls[0]['function']['name']=='propose','Araç yetkisi')
+    args=json.loads(calls[0]['function']['arguments'])
+    check(type(args)==dict and list(args)==['action'] and args['action'] in ACTIONS+['clarify'],'Araç şeması')
+    return args['action']

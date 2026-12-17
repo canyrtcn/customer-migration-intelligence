@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.png binary
+cmi/static/assets/* linguist-generated=true -text -diff
+cmi/data/*.json linguist-generated=true -diff
