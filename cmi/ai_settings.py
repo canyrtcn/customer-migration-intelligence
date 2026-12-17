@@ -5,7 +5,7 @@ import re
 import subprocess
 import tempfile
 import threading
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -178,7 +178,8 @@ def go_catalog():
         # Only model names and fixed protocol tags enter UI state.
         if not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9 +.,_()/:-]{1,96}",name):
             name=model
-        models.append(dict(id=model,name=name,protocol=protocol))
+        effort=(info.get('capabilities') or {}).get('reasoning',{}).get('effort') or []
+        models.append(dict(id=model,name=name,protocol=protocol,low_effort='low' in effort))
     check(models,'Sağlayıcının metin modeli listesi boş.')
     return sorted({m['id']:m for m in models}.values(),key=lambda info:info['name'].casefold())
 
@@ -248,58 +249,94 @@ def check_go(spec,models=False):
         check(any(m['id']==spec.model for m in go_catalog()),'Model Go listesinde yok.')
 
 
-def provider_output(result, protocol):
-    """Read visible assistant text only. Reasoning, tool calls and raw errors stay out of CMI."""
-    check(not result.get('error'),'Sağlayıcı yanıtı tamamlamadı.')
+class ModelOutput(NamedTuple):
+    text: str
+    partial: bool = False
+
+
+REPORT_TOKENS = 4096
+INCOMPLETE = 'Sağlayıcı yanıtı tamamlamadı.'
+OUTPUT_LIMIT = 'Model, görünür rapor yazmadan çıktı sınırına ulaştı.'
+
+
+def visible_output(result, protocol):
+    """Separate a usable caption from hidden reasoning and provider termination metadata."""
+    check(not result.get('error'),INCOMPLETE)
+    partial=False
     try:
         if protocol=='responses':
-            check(result.get('status')=='completed','Sağlayıcı yanıtı tamamlamadı.')
-            output=result['output']
+            status=result.get('status')
+            partial=status=='incomplete' and (result.get('incomplete_details') or {}).get('reason')=='max_output_tokens'
+            check(status=='completed' or partial,INCOMPLETE)
+            output=result.get('output') or []
             check(all(i['type'] in ('reasoning','message') for i in output),'Beklenmeyen araç çağrısı.')
-            parts=[part for item in output if item['type']=='message' and item.get('role','assistant')=='assistant'
-                   for part in item['content']]
+            parts=[p for item in output if item['type']=='message' and item.get('role','assistant')=='assistant'
+                   for p in item.get('content',[])]
             check(not any(p['type']=='refusal' for p in parts),'Model bu isteğe yanıt vermedi.')
             texts=[p['text'] for p in parts if p['type']=='output_text']
         elif protocol=='messages':
-            check(result.get('stop_reason') in ('end_turn','stop_sequence'),'Sağlayıcı yanıtı tamamlamadı.')
-            check(not any(p['type'].endswith('tool_use') for p in result['content']),'Beklenmeyen araç çağrısı.')
-            texts=[p['text'] for p in result['content'] if p['type']=='text']
+            stop=result.get('stop_reason')
+            partial=stop=='max_tokens'
+            check(stop in ('end_turn','stop_sequence') or partial,INCOMPLETE)
+            parts=result.get('content') or []
+            check(not any(p['type'].endswith('tool_use') for p in parts),'Beklenmeyen araç çağrısı.')
+            texts=[p['text'] for p in parts if p['type']=='text']
         else:
             choice=result['choices'][0]
+            stop=choice.get('finish_reason','stop')
+            partial=stop in ('length','max_tokens',None)
             message=choice['message']
             check(not (message.get('tool_calls') or message.get('function_call')),'Beklenmeyen araç çağrısı.')
             check(not message.get('refusal'),'Model bu isteğe yanıt vermedi.')
-            check(choice.get('finish_reason','stop')=='stop','Sağlayıcı yanıtı tamamlamadı.')
+            check(stop=='stop' or partial,INCOMPLETE)
             content=message.get('content')
             texts=[p['text'] for p in content if p['type']=='text'] if isinstance(content,list) else [content]
         reply='\n'.join(text for text in texts if isinstance(text,str) and text.strip()).strip()
     except (KeyError,TypeError,AttributeError,IndexError):
         raise PublicError('API yanıtı analiz biçimiyle uyumlu değil.') from None
-    check(reply,'Model görünür bir metin yanıtı döndürmedi.')
-    return reply
+    check(reply,OUTPUT_LIMIT if partial else 'Model görünür bir metin yanıtı döndürmedi.')
+    return ModelOutput(reply,partial)
 
 
-def responses_text(url, spec, instructions, task, *, schema=None, session=None):
-    body=dict(model=spec.model,store=False,max_output_tokens=3072,instructions=instructions,input=task)
+def provider_output(result, protocol):
+    output=visible_output(result,protocol)
+    check(not output.partial,INCOMPLETE)
+    return output.text
+
+
+def responses_payload(url,spec,instructions,task,*,schema=None,session=None,budget=3072,effort=None):
+    body=dict(model=spec.model,store=False,max_output_tokens=budget,instructions=instructions,input=task)
     if schema is not None:
         body['text']={'format':dict(type='json_schema',name='cmi_result',strict=True,schema=schema)}
+    if effort:
+        body['reasoning']={'effort':effort}
     options=dict(key=spec.key,body=body)
-    if session:options['session']=session
-    return provider_output(request_json(url,**options),'responses')
+    if session:
+        options['session']=session
+    return request_json(url,**options)
+
+
+def responses_text(url,spec,instructions,task,*,schema=None,session=None):
+    return provider_output(responses_payload(url,spec,instructions,task,schema=schema,session=session),'responses')
+
+
+def go_payload(spec,session,protocol,instructions,task,*,budget=3072,effort=None):
+    check_go(spec)
+    if protocol=='responses':
+        return responses_payload(GO_RESPONSES,spec,instructions,task,session=session,budget=budget,effort=effort),'responses'
+    if protocol=='messages':
+        body=dict(model=spec.model,max_tokens=budget,system=instructions,messages=[dict(role='user',content=task)])
+        return request_json(GO_MESSAGES,key=spec.key,body=body,session=session),'messages'
+    # Go also exposes its text models through the documented Chat Completions translation.
+    body=dict(model=spec.model,max_tokens=budget,stream=False,messages=[
+        dict(role='system',content=instructions),dict(role='user',content=task)])
+    if effort and protocol=='chat-completions':
+        body['reasoning_effort']=effort
+    return request_json(GO_COMPLETIONS,key=spec.key,body=body,session=session),'chat-completions'
 
 
 def go_text(spec,session,protocol,instructions,task):
-    check_go(spec)
-    if protocol=='responses':
-        return responses_text(GO_RESPONSES,spec,instructions,task,session=session)
-    if protocol=='messages':
-        body=dict(model=spec.model,max_tokens=3072,system=instructions,
-                  messages=[dict(role='user',content=task)])
-        return provider_output(request_json(GO_MESSAGES,key=spec.key,body=body,session=session),'messages')
-    # Go also exposes its text models through the documented Chat Completions translation.
-    body=dict(model=spec.model,max_tokens=3072,stream=False,messages=[
-        dict(role='system',content=instructions),dict(role='user',content=task)])
-    return provider_output(request_json(GO_COMPLETIONS,key=spec.key,body=body,session=session),'chat-completions')
+    return provider_output(*go_payload(spec,session,protocol,instructions,task))
 
 
 def unwrap(text):
@@ -354,23 +391,27 @@ def api_explanation(spec,question,facts,focus,*,session=None,protocol=None,scope
 
 
 def report_text(ai,instructions,task,session_id):
-    """Ask for one management brief. Reports never send a free-form user prompt."""
+    """Request a bounded brief; keep complete passages when the provider hits its cap."""
     if ai.provider=='go':
-        return go_text(ai.api,session_id,ai.go_route(),
-                       'Write the narrative fields for a CMI report. '+instructions,task)
+        protocol=ai.go_route()
+        effort='low' if ai.go_low_effort else None
+        return visible_output(*go_payload(ai.api,session_id,protocol,
+                              'Write the narrative fields for a CMI report. '+instructions,task,
+                              budget=REPORT_TOKENS,effort=effort))
     if ai.provider=='openai':
-        return responses_text(API+'/responses',ai.api,instructions,task)
+        payload=responses_payload(API+'/responses',ai.api,instructions,task,budget=REPORT_TOKENS)
+        return visible_output(payload,'responses')
     if ai.provider=='local':
-        body=dict(model=ai.model,max_tokens=3072,stream=False,messages=[
+        body=dict(model=ai.model,max_tokens=REPORT_TOKENS,stream=False,messages=[
             {'role':'system','content':instructions},{'role':'user','content':task}])
         result=request_json(f'http://127.0.0.1:{ai.port}/v1/chat/completions',body=body)
-        return provider_output(result,'chat-completions')
+        return visible_output(result,'chat-completions')
     schema=dict(type='object',additionalProperties=False,required=['text'],
                 properties={'text':{'type':'string'}})
     with tempfile.TemporaryDirectory() as wd:
         answer=codex_request(exe('codex'),wd,codex_environment(wd),schema,instructions,task,**ai.codex)
     check(isinstance(answer,dict) and isinstance(answer.get('text'),str),'Model raporu geçerli metin içermiyor.')
-    return answer['text']
+    return ModelOutput(answer['text'])
 
 
 class Session:
@@ -391,6 +432,7 @@ class Session:
         self.chart='codex'
         self.chart_model=''
         self.go_protocol=None
+        self.go_low_effort=False
         self.threads={}
         self.port=os.getenv('CMI_LOCAL_PORT')
         self.model=os.getenv('CMI_LOCAL_MODEL') if self.port else None
@@ -477,6 +519,7 @@ class Session:
         self.chart=spec.chart or (spec.provider if spec.provider in REMOTE else 'codex')
         self.chart_model=spec.chart_model
         self.go_protocol=None
+        self.go_low_effort=False
         self.threads.clear()
         if spec.provider=='local':
             self.model,self.port=spec.model,spec.port
@@ -487,7 +530,10 @@ class Session:
 
     def go_route(self):
         if self.go_protocol is None:
-            self.go_protocol=next((m['protocol'] for m in go_catalog() if m['id']==self.api.model),None)
+            model=next((m for m in go_catalog() if m['id']==self.api.model),None)
+            if model:
+                self.go_protocol=model['protocol']
+                self.go_low_effort=model.get('low_effort',False)
         check(self.go_protocol,'Model Go listesinde yok.')
         return self.go_protocol
 

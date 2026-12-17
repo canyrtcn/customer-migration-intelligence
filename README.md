@@ -23,11 +23,13 @@ The **reactivation rate was 13.12%** (417 of 3,179). A team tracking only the ne
 
 ## AI report
 
-Open **AI report** below **Experiments** and choose a monthly snapshot. The page shows current and prior segment counts, the transition matrix, reactivation and its denominator, and the available experiment evidence. In the bundled December 2011 card example, 77 customers became dormant and 82 reactivated. The reactivation rate uses the 165 previously dormant customers who could be matched across snapshots.
+Open **AI report** below **Experiments**. Use **Time view** to select a month, an inclusive range of months, or the full dataset period. The page shows current and prior segment counts, the transition matrix, reactivation and its denominator, and the available experiment evidence. In the bundled December 2011 card example, 77 customers became dormant and 82 reactivated. The reactivation rate uses the 165 previously dormant customers who could be matched across snapshots.
 
 Use **Request AI report** to ask the connected model for an executive summary, findings, recommended actions and conditions to check. CMI adds a calculated action table with suggested roles and measures. Review the proposal with your team before taking action. A connected loopback model can review imported data. External providers receive only the bundled examples and require approval before each request.
 
-**Excel** downloads a formatted workbook with the selected evidence and available commentary. **Print / PDF** opens the print dialog with a report layout. In chat, drag the separator on the left edge of the Analyst panel to change its width. A focused separator also accepts the arrow keys.
+In a range, the stock chart shows monthly counts and compares the first and last covered snapshots. Movement totals sum comparable adjacent-month links. A customer may contribute to several links, so those totals measure transitions. The reactivation rate divides the summed returns by the summed matched dormant customer-months. Cohorts and experiment charts honor the selected months. The model comparison table continues to describe the original validation and test periods.
+
+**Excel** downloads a formatted workbook with the selected evidence and available commentary. If the provider reaches its output limit, CMI can show the completed report passages alongside the same calculated evidence. **Print / PDF** opens the print dialog with a report layout. In chat, drag the separator on the left edge of the Analyst panel to change its width. A focused separator also accepts the arrow keys.
 
 ![AI report showing the synthetic portfolio metrics and example commentary](docs/ai-decision-report.png)
 

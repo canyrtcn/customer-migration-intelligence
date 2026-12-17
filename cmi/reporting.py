@@ -6,7 +6,7 @@ import json
 import re
 
 from openpyxl import Workbook
-from openpyxl.chart import BarChart, Reference
+from openpyxl.chart import BarChart, LineChart, Reference
 from openpyxl.styles import Alignment, Font, PatternFill
 
 from .assistant import clean_comment
@@ -23,25 +23,52 @@ TITLE = {
 }
 
 
-def snapshot(data, run, at, language):
-    m=next((item for item in data['months'] if item['t']==at),None)
-    check(m is not None,'Kesit tarihi bulunamadı.')
-    prior=next((item for item in data['months'] if item['t']==m.get('origin')),None)
+def time_scope(months,at,mode,start):
+    end=next((m for m in months if m['t']==at),None)
+    check(end is not None,'Kesit tarihi bulunamadı.')
+    if mode=='month':
+        check(start is None,'Tek ay görünümünde başlangıç ayı verilmez.')
+        matches=[end] if end.get('matrix') is not None and end.get('kpi') else []
+        previous=next((m for m in months if m['t']==end.get('origin')),None) if matches else None
+        return [end],end,previous,matches
+    if mode=='all':
+        check(start is None and at==months[-1]['t'],'Tüm dönem için son kesiti seçin.')
+        start=months[0]['t']
+    check(start in {m['t'] for m in months} and start<=at,'Geçerli bir başlangıç ve bitiş ayı seçin.')
+    selected=[m for m in months if start<=m['t']<=at]
+    covered=[m for m in selected if m.get('stock') is not None]
+    lower={m['t'] for m in covered}
+    matches=[m for m in covered if m.get('origin') in lower and m.get('matrix') is not None and m.get('kpi')]
+    latest=covered[-1] if covered else end
+    previous=covered[0] if len(covered)>1 else None
+    return selected,latest,previous,matches
+
+
+def snapshot(data,run,at,language,*,mode='month',start=None):
+    selected,m,prior,matches=time_scope(data['months'],at,mode,start)
     en=language=='en'
-    kpi=m.get('kpi') or {}
-    present=bool(m.get('stock'))
-    before=prior.get('stock') if prior and kpi else None
     groups=GROUPS[language]
-    segments=[dict(group=name,current=m['stock'][i] if present else None,
-                   previous=before[i] if before else None,
-                   change=kpi['delta'][i] if kpi else None)
+    current=m.get('stock')
+    before=prior.get('stock') if prior else None
+    segments=[dict(group=name,current=current[i] if current is not None else None,
+                   previous=before[i] if before is not None else None,
+                   change=current[i]-before[i] if current is not None and before is not None else None)
               for i,name in enumerate(groups)]
-    matrix=m.get('matrix') if kpi else None
-    returns=kpi.get('returning')
-    denominator=kpi['denominators'][3] if kpi else None
-    metrics=dict(customers=sum(m['stock']) if present else None,entering_d=kpi.get('entering_d'),
-                 first_seen=sum(m['flow']['new']) if kpi and m.get('flow') else None,reactivated=returns,
-                 return_rate=returns/denominator if denominator else None,return_denominator=denominator)
+    matrix=([[sum(row['matrix'][i][j] for row in matches) for j in range(4)] for i in range(4)]
+            if matches else None)
+    flow=({key:[sum(row['flow'][key][i] for row in matches) for i in range(4)]
+           for key in ('new','back','exit','lost')} if matches else None)
+    denominator=sum(row['kpi']['denominators'][3] for row in matches) if matches else None
+    returns=sum(row['kpi']['returning'] for row in matches) if matches else None
+    metrics=dict(customers=sum(current) if current is not None else None,
+                 entering_d=sum(row['kpi']['entering_d'] for row in matches) if matches else None,
+                 first_seen=sum(flow['new']) if flow else None,
+                 reactivated=returns,return_rate=returns/denominator if denominator else None,
+                 return_denominator=denominator)
+    scope=dict(mode=mode,start=selected[0]['t'],end=at,latest=m['t'] if current is not None else None,
+               months=len(selected),covered=sum(row.get('stock') is not None for row in selected),
+               comparisons=len(matches),possible_comparisons=1 if mode=='month' else len(selected)-1)
+    trend=[dict(date=row['t'],counts=row.get('stock')) for row in selected]
     models=data.get('models',{})
     evaluation=[]
     cutoff=date.fromisoformat(at)
@@ -66,12 +93,12 @@ def snapshot(data, run, at, language):
     actions=[]
     def action(priority,owner,step,checklist):
         actions.append(dict(priority=priority,owner=owner,step=step,check=checklist))
-    if quality['late'] or quality['gaps'] or quality['unknown'] or not matrix:
+    if quality['late'] or quality['gaps'] or quality['unknown'] or scope['comparisons']<scope['possible_comparisons']:
         action('First' if en else 'Önce','Data quality' if en else 'Veri kalitesi',
                'Reconcile missing periods and late events before targeting customers.' if en else
                'Müşterilere yönelik işlemden önce eksik dönemleri ve geç olayları mutabakatla kontrol edin.',
                'Compare event coverage and final publication dates.' if en else 'Olay kapsamını ve kesinleşme tarihlerini karşılaştırın.')
-    if kpi.get('entering_d',0):
+    if metrics['entering_d']:
         action('Next' if en else 'Sonra','Customer analytics' if en else 'Müşteri analitiği',
                'Review the paths into dormancy. Test a small outreach pilot with eligible customers.' if en else
                'Hareketsizliğe giden geçişleri inceleyin. Uygun müşterilerle küçük bir iletişim pilotu tasarlayın.',
@@ -89,15 +116,16 @@ def snapshot(data, run, at, language):
            'Check data freshness, the starting group size and forecast error against baselines.' if en else
            'Veri güncelliğini, başlangıç grubunu ve baz yöntemlere göre tahmin hatasını kontrol edin.')
 
-    return dict(run=run,date=at,previous_date=prior['t'] if before else None,language=language,
-                currency=data['quality'].get('currency'),segments=segments,matrix=matrix,metrics=metrics,
+    return dict(run=run,date=at,previous_date=prior['t'] if before is not None else None,language=language,
+                scope=scope,trend=trend,
+                currency=data['quality'].get('currency'),segments=segments,matrix=matrix,flow=flow,metrics=metrics,
                 quality=quality,evaluation=evaluation,actions=actions,
                 active_days=policy['active'],dormant_days=90)
 
 
 def brief_prompt(report):
     language='Turkish' if report['language']=='tr' else 'English'
-    payload={k:v for k,v in report.items() if k not in ('run','language','actions')}
+    payload={k:v for k,v in report.items() if k not in ('run','language','actions','trend','flow')}
     # Capture the actual signed counts and percentage strings to ground quotations.
     if report['metrics']['return_rate'] is not None:
         pct=f"{report['metrics']['return_rate']:.2%}"
@@ -105,11 +133,14 @@ def brief_prompt(report):
     task=json.dumps(payload,ensure_ascii=False)
     instructions=(
         'Draft an operational customer analytics brief in '+language+'. Write for a manager who will act on it. '
+        'Write the visible report immediately with at most two short sentences per section. '
         'Use the supplied aggregate evidence only. Explain the biggest change, how the start and end groups relate, '
         'and what the denominator means. Distinguish observed movements from modeled forecasts. '
         'Give concrete investigations, an owner role for each proposal, a success measure and a holdout comparison '
         'when suggesting an intervention. Assess missing coverage, small samples and experiment maturity when applicable. '
         'Do not claim a cause, uplift, revenue or achieved outcome. Quote figures only when present in the evidence. '
+        'For a range, totals count adjacent monthly transitions and a person may be counted on more than one transition. '
+        'Segment change compares the first and last covered snapshots. Do not describe those differences as individual paths. '
         'Use short paragraphs. Separate sections using these exact headings on their own lines: '
         '[summary], [findings], [actions], [limits]. Write a useful paragraph under every heading. '
         'No code, tools, markup, links or personal information.'
@@ -117,8 +148,12 @@ def brief_prompt(report):
     return instructions,task
 
 
-def read_brief(text, evidence, *, secret=''):
+def read_brief(text, evidence, *, secret='', partial=False):
     check(isinstance(text,str),'Model raporu geçerli metin içermiyor.')
+    if partial:
+        # Drop a sentence interrupted by the provider limit, while retaining earlier complete sentences.
+        ends=list(re.finditer(r'[.!?](?=\s|$)',text[:24000]))
+        text=text[:ends[-1].end()] if ends else ''
     sections={}
     name='summary'
     for line in text[:24000].splitlines():
@@ -133,11 +168,12 @@ def read_brief(text, evidence, *, secret=''):
             usable[name]=clean_comment('\n'.join(lines),evidence,secret=secret,limit=2800)
         except PublicError:
             continue
-    check(usable,'Model raporu doğrulanabilir yorum içermiyor.')
+    check(usable,'Model sınır nedeniyle tamamlanmış rapor bölümü sunamadı.' if partial else
+          'Model raporu doğrulanabilir yorum içermiyor.')
     return usable
 
 
-def excel(report, commentary=None, provider=None):
+def excel(report, commentary=None, provider=None, partial=False):
     """Workbook contains the same snapshot and vetted narrative shown on screen."""
     en=report['language']=='en'
     blue='002FA7'
@@ -170,6 +206,8 @@ def excel(report, commentary=None, provider=None):
         sheet.print_options.horizontalCentered=True
 
     m=report['metrics']
+    scope=report['scope']
+    ranged=scope['mode']!='month'
     rows=[
         (('Snapshot' if en else 'Kesit'),report['date']),
         (('Prior snapshot' if en else 'Önceki kesit'),report['previous_date']),
@@ -182,6 +220,17 @@ def excel(report, commentary=None, provider=None):
         (('Late events' if en else 'Geç olay'),report['quality']['late']),
         (('Coverage gaps' if en else 'Kapsam boşluğu'),report['quality']['gaps']),
     ]
+    if ranged:
+        rows.extend([(('Scope start' if en else 'Dönem başlangıcı'),scope['start']),
+                     (('Scope end (inclusive)' if en else 'Dönem sonu (dahil)'),scope['end']),
+                     (('Latest covered snapshot' if en else 'Son kapsanan kesit'),scope['latest']),
+                     (('Months with data' if en else 'Kapsanan aylar'),scope['covered']),
+                     (('Comparable transitions' if en else 'Karşılaştırılabilir ay geçişleri'),scope['comparisons']),
+                     (('Counting unit' if en else 'Sayım birimi'),
+                      'Monthly transitions; a customer can appear repeatedly.' if en else
+                      'Aylık geçiş. Aynı müşteri birden fazla geçişte sayılabilir.')])
+    if partial:
+        rows.append(('AI commentary' if en else 'AI yorumu','Only available sections' if en else 'Yalnız eldeki bölümler'))
     table(cover,(title,'Calculated evidence' if en else 'Hesaplanan bulgu'),rows,(34,46))
     cover['B8'].number_format='0.00%'
     seg=book.create_sheet('Segments' if en else 'Segmentler')
@@ -195,6 +244,18 @@ def excel(report, commentary=None, provider=None):
         chart.series[0].graphicalProperties.solidFill=blue
         chart.series[1].graphicalProperties.solidFill='A4B8EA'
         seg.add_chart(chart,'F2')
+    if ranged:
+        trend=book.create_sheet('Trend' if en else 'Eğilim')
+        table(trend,('Snapshot' if en else 'Kesit',*GROUPS[report['language']]),
+              [(row['date'],*(row['counts'] if row['counts'] is not None else [None]*4))
+               for row in report['trend']],(16,19,18,18,18))
+        if scope['covered']:
+            timeline=LineChart()
+            timeline.title='Monthly segment counts' if en else 'Aylık segment sayıları'
+            timeline.display_blanks='gap'
+            timeline.add_data(Reference(trend,min_col=2,max_col=5,min_row=1,max_row=trend.max_row),titles_from_data=True)
+            timeline.set_categories(Reference(trend,min_col=1,min_row=2,max_row=trend.max_row))
+            trend.add_chart(timeline,'G2')
     if report['matrix']:
         flow=book.create_sheet('Transitions' if en else 'Geçişler')
         groups=GROUPS[report['language']]

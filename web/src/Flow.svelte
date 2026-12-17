@@ -8,11 +8,13 @@ import {TooltipComponent} from 'echarts/components'
 use([SankeyChart,SVGRenderer,TooltipComponent])
 export let snapshot:any
 export let selected=''
+export let aggregated=false
 export let choose:(s:string)=>void
 let host:HTMLDivElement,chart:ECharts
 const labels=[$t("Highly active","Yüksek aktif"),$t("Active","Aktif"),$t("Cooling","Soğuyan"),$t("Dormant","Hareketsiz"),$t("First seen","İlk gözlem"),$t("Reobserved","Yeniden izlenen"),$t("Closed","Kapanış"),$t("Lost to follow-up","İzlem kaybı")]
 const colors=['#002FA7','#3167DF','#7799E1','#45556F','#93A1BC','#A7B0C5','#222','gray']
-function draw(c:ECharts,m:any,pick:string){
+function draw(c:ECharts,m:any,pick:string,summed:boolean){
+  const unit=summed?$t(' observations',' gözlem'):$t(' customers',' kişi')
   if(!c||!m.matrix)return
   const edges:any[]=[],counts=new Map<string,number>()
   const tiny=c.getWidth()<470
@@ -36,7 +38,7 @@ function draw(c:ECharts,m:any,pick:string){
   const margin=tiny?56:112
   c.setOption({animation:false,
     tooltip:{trigger:'item',renderMode:'richText',confine:true,formatter:(x:any)=>x.data.source?
-     labels[+x.data.source[1]]+' → '+labels[+x.data.target[1]]+'   '+x.data.value+$t(" customers"," kişi"):labels[+x.name[1]]+'   '+counts.get(x.name)+$t(" customers"," kişi")},
+     labels[+x.data.source[1]]+' → '+labels[+x.data.target[1]]+'   '+x.data.value+unit:labels[+x.name[1]]+'   '+counts.get(x.name)+unit},
     series:[{type:'sankey',animation:false,top:20,bottom:22,left:margin,right:margin,nodeWidth:10,nodeGap:30,layoutIterations:0,
      draggable:false,label:{color:'#17223A',fontSize:tiny?11:13,fontFamily:'Helvetica Neue, Arial',lineHeight:17,fontWeight:600},
      emphasis:{focus:'adjacency',lineStyle:{opacity:.75}},data:nodes,links:edges,lineStyle:{curveness:.56}}]})
@@ -44,10 +46,10 @@ function draw(c:ECharts,m:any,pick:string){
 onMount(()=>{
   chart=init(host,undefined,{renderer:'svg'})
   chart.on('click',(e:any)=>{if(e.data.code)choose(e.data.code)})
-  const observer=new ResizeObserver(()=>{chart.resize();draw(chart,snapshot,selected)})
+  const observer=new ResizeObserver(()=>{chart.resize();draw(chart,snapshot,selected,aggregated)})
   observer.observe(host)
   return ()=>{observer.disconnect();chart.dispose()}
 })
-$: draw(chart,snapshot,selected)
+$: draw(chart,snapshot,selected,aggregated)
 </script>
-<div bind:this={host} class="sankey" role="img" aria-label={$t("Customer flows between two months. See the transition table for counts.","İki ay arasındaki müşteri akışları. Sayılar geçiş tablosunda da bulunur.")}></div>
+<div bind:this={host} class="sankey" role="img" aria-label={aggregated?$t('Sum of adjacent monthly customer flows','Ardışık aylık müşteri akışlarının toplamı'):$t('Customer flows between two months. See the transition table for counts.','İki ay arasındaki müşteri akışları. Sayılar geçiş tablosunda da bulunur.')}></div>

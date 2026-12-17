@@ -48,7 +48,7 @@ def wheel(ver, extra=None):
 class Registry:
     def __init__(self):
         self.repo = dict(private=True, visibility="private", full_name=REPOSITORY, id=REPOSITORY_ID)
-        self.release("1.6.0")
+        self.release("1.7.0")
         self.downloads = 0
 
     def release(self, v, extra=None):
@@ -136,7 +136,7 @@ class Releases(unittest.TestCase):
 
     def test_invalid_layout(self):
         for name in ["cmi/../../outside.py", "intruder.pth", "cmi/Features./a.py", "cmi\\evil.py"]:
-            self.registry.release("1.6.0", name)
+            self.registry.release("1.7.0", name)
             with self.assertRaises(ValueError):
                 self.u.install(self.u.inspect()["token"])
         self.assertIsNone(state(self.u.store)["current"])
@@ -147,11 +147,11 @@ class Releases(unittest.TestCase):
         self.assertEqual(self.registry.downloads, 0)
         info = self.u.install(plan["token"])
         self.assertEqual(info["running"], BASE)
-        self.assertEqual(info["target"], "1.6.0")
-        self.assertEqual(resolve(self.u.store, state(self.u.store)["current"])[0], "1.6.0")
+        self.assertEqual(info["target"], "1.7.0")
+        self.assertEqual(resolve(self.u.store, state(self.u.store)["current"])[0], "1.7.0")
         with self.assertRaises(ValueError):
             self.u.rollback("1.1.9")
-        self.assertEqual(self.u.rollback("1.6.0")["target"], BASE)
+        self.assertEqual(self.u.rollback("1.7.0")["target"], BASE)
 
     def test_corrupt_install(self):
         self.u.install(self.u.inspect()["token"])
@@ -172,10 +172,10 @@ class Releases(unittest.TestCase):
             self.assertEqual(c.post(path + "install", json={"url": "other"}).status_code, 422)
             token = c.post(path + "check").json()["token"]
             self.assertEqual(
-                c.post(path + "install", json={"token": token}).json()["target"], "1.6.0"
+                c.post(path + "install", json={"token": token}).json()["target"], "1.7.0"
             )
             self.assertEqual(
-                c.post(path + "rollback", json={"target": "1.6.0"}).json()["target"], BASE
+                c.post(path + "rollback", json={"target": "1.7.0"}).json()["target"], BASE
             )
             self.assertEqual(c.get("/api/state").json()["run"], "demo")
 

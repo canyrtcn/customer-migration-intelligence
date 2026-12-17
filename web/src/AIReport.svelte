@@ -1,19 +1,27 @@
 <script lang="ts">
  import {lang,locale,t} from './i18n'
  import Icon from './Icon.svelte'
+ import TimeSeries from './TimeSeries.svelte'
+ import Flow from './Flow.svelte'
 
  export let state:any
  export let at:string
+ export let mode:'month'|'range'|'all'='month'
+ export let fromMonth:string|undefined=undefined
+ export let overview=false
+ export let showFlow=false
+ export let openReport=()=>{}
  export let api:(path:string,body:any)=>Promise<any>
  export let settings:()=>void
  export let usage:(value:any)=>void
 
  let report:any=null,error='',working=''
  let scope=''
+ let marked=''
  const sectionNames=['summary','findings','actions','limits']
  $: titles=[$t('Executive summary','Yönetici özeti'),$t('What the data shows','Bulgular'),
             $t('AI recommendations','AI önerileri'),$t('Limits and checks','Sınırlar ve kontroller')]
- $: query={run:state.run,date:at,language:$lang,revision:state.ai.revision}
+ $: query={run:state.run,date:at,language:$lang,revision:state.ai.revision,mode,start:mode==='range'?fromMonth:undefined}
  $: key=JSON.stringify(query)
  $: if(scope!==key)load(key,query)
  $: provider=state.ai.provider
@@ -22,8 +30,11 @@
  $: max=Math.max(1,...(report?.segments??[]).flatMap((s:any)=>[s.current??0,s.previous??0]))
  $: maxTransition=Math.max(1,...(report?.matrix??[]).flat())
  $: labels=report?.segments.map((s:any)=>s.group)??[]
+ $: dates=report?.trend.map((row:any)=>row.date)??[]
+ $: series=labels.map((name:string,i:number)=>({name,values:(report?.trend??[]).map((row:any)=>row.counts?.[i]??null)}))
+ $: ranged=mode!=='month'
  $: metricLabels=[
-    ['customers',$t('Customers in scope','Kesitteki müşteri')],
+    ['customers',ranged?$t('Customers at the last covered snapshot','Son kapsanan kesitteki müşteri'):$t('Customers in scope','Kesitteki müşteri')],
     ['entering_d',$t('Newly dormant','Hareketsizliğe geçen')],
     ['reactivated',$t('Reactivated','Yeniden aktifleşen')],
     ['return_rate',$t('Reactivation rate','Geri dönüş oranı')]
@@ -35,7 +46,7 @@
    return ({codex:'ChatGPT · Codex',go:'OpenCode Go',openai:'OpenAI API',local:$t('Local model','Yerel model')} as Record<string,string>)[value]??value
  }
  async function load(id:string,body:any){
-   scope=id;working='view';error='';report=null
+   scope=id;working='view';error='';report=null;marked=''
    try{
      const value=await api('/api/report/view',body)
      if(id===scope)report=value
@@ -53,14 +64,19 @@
      const value=await api('/api/report/generate',{...query,consent:true})
      usage(value)
      if(id===scope)report=value
-   }catch(e:any){if(id===scope)error=e.message}
+   }catch(e:any){
+     if(id===scope){
+       error=e.message
+       try{usage(await api('/api/report/view',query))}catch{/* Preserve the report error. */}
+     }
+   }
    finally{if(id===scope)working=''}
  }
  async function download(){
    if(working||!report)return
    working='export';error=''
    const id=scope
-   const name='CMI-report-'+query.date+'.xlsx'
+   const name='CMI-report-'+(ranged?report.scope.start+'-':'')+query.date+'.xlsx'
    try{
      const bytes=await api('/api/report/export',query)
      const url=URL.createObjectURL(bytes)
@@ -75,18 +91,27 @@
 <div class="decision-report">
  <div class="report-toolbar">
   <div>
-   <p>{$t('Review the observed changes and decide what to investigate, test or monitor next.','Gözlenen değişimi inceleyin ve neyi araştıracağınıza, sınayacağınıza veya izleyeceğinize karar verin.')}</p>
-   {#if report}<div class="fine">{report.previous_date?report.previous_date+' → ':''}{report.date} · {report.currency}</div>{/if}
+   <p>{overview?$t('Review how stocks and monthly movements changed during this period.','Bu dönemde grup büyüklüklerinin ve aylık hareketlerin nasıl değiştiğini inceleyin.'):
+    $t('Review the observed changes and decide what to investigate, test or monitor next.','Gözlenen değişimi inceleyin ve neyi araştıracağınıza, sınayacağınıza veya izleyeceğinize karar verin.')}</p>
+   {#if report}
+    <div class="fine">{ranged?report.scope.start+' → ':report.previous_date?report.previous_date+' → ':''}{report.date} · {report.currency}
+     {#if ranged} · {report.scope.covered}/{report.scope.months} {$t('observed months','kapsanan ay')}{/if}
+    </div>
+   {/if}
   </div>
   <div class="controls">
-   <button class="primary" disabled={!!working||!eligible||report?.metrics.customers==null} on:click={generate}>{$t('Request AI report','AI raporu iste')}</button>
+   {#if overview}
+    <button class="primary" on:click={openReport}>{$t('Open AI report for this period','Bu dönem için AI raporunu aç')}</button>
+   {:else}
+    <button class="primary" disabled={!!working||!eligible||report?.metrics.customers==null} on:click={generate}>{$t('Request AI report','AI raporu iste')}</button>
+   {/if}
    <button disabled={!report||!!working} on:click={download}><Icon name="download"/>{$t('Excel','Excel')}</button>
    <button disabled={!report||!!working} on:click={()=>window.print()}>{$t('Print / PDF','Yazdır / PDF')}</button>
   </div>
  </div>
  {#if working}<p class="report-status" role="status">{working==='generate'?$t('Preparing the AI report…','AI raporu hazırlanıyor…'):$t('Preparing the snapshot…','Kesit hazırlanıyor…')}</p>{/if}
  {#if error}<p class="report-status" role="alert">{error}</p>{/if}
- {#if !eligible}
+ {#if !overview&&!eligible}
  <div class="report-status connection">
   <span>{provider==='rules'?$t('Connect a model to add a written interpretation. The calculated brief is available now.','Yazılı yorum için bir model bağlayın. Hesaplanan rapor kullanıma hazır.'):
     external&&!['demo','uci'].includes(state.run)?$t('Use a local model for AI review of imported data.','Yüklediğiniz verinin AI yorumu için yerel model seçin.'):
@@ -95,23 +120,37 @@
  </div>
  {/if}
  {#if report}
+  {#if ranged}
+   <p class="fine">{$t('Movements are summed across adjacent months within the range. The same person can appear in several monthly transitions.',
+    'Hareketler aralık içindeki ardışık aylar üzerinden toplanır. Aynı kişi birden fazla aylık geçişte sayılabilir.')}
+    {report.scope.comparisons}/{report.scope.possible_comparisons} {$t('comparable month pairs.','karşılaştırılabilir ay çifti.')}
+    {#if report.scope.latest&&report.scope.latest!==report.scope.end}
+     {$t('Last covered snapshot','Son kapsanan kesit')} {report.scope.latest}.
+    {/if}
+   </p>
+  {/if}
   <div class="brief-metrics" aria-label={$t('Calculated indicators','Hesaplanan göstergeler')}>
    {#each metricLabels as [name,label]}
     <div><span>{label}</span><strong>{name==='return_rate'?percent(report.metrics[name]):num(report.metrics[name])}</strong>
      {#if name==='return_rate'&&report.metrics.return_denominator!=null}
-      <small>{num(report.metrics.reactivated)} / {num(report.metrics.return_denominator)} {$t('matched dormant customers','eşleşen hareketsiz müşteri')}</small>
+      <small>{num(report.metrics.reactivated)} / {num(report.metrics.return_denominator)} {ranged?$t('matched dormant customer-months','eşleşen hareketsiz müşteri-ay'):$t('matched dormant customers','eşleşen hareketsiz müşteri')}</small>
      {:else if name==='customers'&&report.metrics.first_seen!=null}
-      <small>{num(report.metrics.first_seen)} {$t('first observed this period','kişinin ilk gözlemi bu dönemde')}</small>
+      <small>{num(report.metrics.first_seen)} {ranged?$t('first observed in the comparable month pairs','kişinin ilk gözlemi karşılaştırılan aylarda'):$t('first observed this period','kişinin ilk gözlemi bu dönemde')}</small>
      {/if}
     </div>
    {/each}
   </div>
 
-  {#if report.narrative}
+  {#if !overview&&report.narrative}
    <section class="review">
     <div class="section-title">
      <h2>{$t('AI commentary','AI yorumu')}</h2><span>{providerLabel(report.narrative.provider)} {report.narrative.model??''}</span>
     </div>
+    {#if report.narrative.partial||report.narrative.missing?.length}
+     <p class="fine" role="status">{report.narrative.partial?
+      $t('The provider ended the reply early. Completed passages are shown below.','Sağlayıcı yanıtı erken bitirdi. Tamamlanan kısımlar aşağıda.'):
+      $t('Available commentary sections are shown below. The calculated report covers the full selection.','Eldeki yorum bölümleri aşağıda. Hesaplanan rapor seçili dönemin tamamını kapsıyor.')}</p>
+    {/if}
     {#each sectionNames as section,i}
      {#if report.narrative.sections[section]}
       <div class="review-block"><h3>{titles[i]}</h3><p>{report.narrative.sections[section]}</p></div>
@@ -121,10 +160,21 @@
    </section>
   {/if}
 
+  {#if ranged}
+   <TimeSeries title={$t('Monthly segment counts','Aylık segment sayıları')} {dates} {series}/>
+   {#if showFlow&&report.matrix}
+    <section class="range-flow">
+     <h2>{$t('Combined monthly flows','Aylık akışların toplamı')}</h2>
+     <p class="fine">{$t('Link widths show accumulated transition observations in the selected months.','Bağ genişliği seçilen aylarda biriken geçiş gözlemlerini gösterir.')}</p>
+     <Flow snapshot={report} selected={marked} choose={code=>marked=marked===code?'':code} aggregated/>
+    </section>
+   {/if}
+  {/if}
+
   <div class="charts">
    <section>
     <h2>{$t('Segment distribution','Segment dağılımı')}</h2>
-    <div class="fine keys"><span>{$t('Current','Bu ay')}</span>{#if report.previous_date}<span>{$t('Previous','Önceki ay')}</span>{/if}</div>
+    <div class="fine keys"><span>{ranged?$t('Last covered month','Son kapsanan ay'):$t('Current','Bu ay')}</span>{#if report.previous_date}<span>{ranged?$t('First covered month','İlk kapsanan ay'):$t('Previous','Önceki ay')}</span>{/if}</div>
     {#each report.segments as row}
     <div class="bar-row"><b>{row.group}</b>
      <div class="bands" aria-label={row.group+' · '+num(row.current)+' / '+num(row.previous)}>
@@ -137,18 +187,19 @@
    <section>
     <h2>{$t('Transitions between segments','Segmentler arası geçiş')}</h2>
     {#if report.matrix}
-     <p class="fine">{$t('Rows show the prior group and columns show the current group. Cells count matched customers.','Satır önceki grubu, sütun mevcut grubu gösterir. Hücreler eşleşen müşteri sayısıdır.')}</p>
+     <p class="fine">{ranged?$t('Each cell sums matched one-month transitions from the row group to the column group.','Her hücre, satırdaki gruptan sütundaki gruba olan bir aylık eşleşen geçişleri toplar.'):
+      $t('Rows show the prior group and columns show the current group. Cells count matched customers.','Satır önceki grubu, sütun mevcut grubu gösterir. Hücreler eşleşen müşteri sayısıdır.')}</p>
      <div class="table mini-matrix">
      <table aria-label={$t('Transition counts','Geçiş sayıları')}><thead><tr><th scope="col">{$t('From','Önceki')}</th>{#each labels as label,i}<th scope="col" title={label}>{'HACD'[i]}</th>{/each}</tr></thead>
       <tbody>{#each report.matrix as row,i}
        <tr><th scope="row">{labels[i]}</th>{#each row as n}<td style:background={'rgba(0,47,167,'+(0.035+0.3*n/maxTransition)+')'}>{num(n)}</td>{/each}</tr>
       {/each}</tbody>
      </table></div>
-    {:else}<p>{$t('Select a comparable month to see transitions.','Geçişler için karşılaştırılabilir bir ay seçin.')}</p>{/if}
+    {:else}<p>{$t('There are no comparable adjacent months in this selection.','Bu seçimde karşılaştırılabilir ardışık ay bulunmuyor.')}</p>{/if}
    </section>
   </div>
 
-  <section class="action-plan">
+  {#if !overview}<section class="action-plan">
    <h2>{$t('Proposed operating plan','Önerilen aksiyon planı')}</h2>
    <p class="fine">{$t('Suggested checks based on the selected data. Assign ownership and approve actions in your team.','Seçili veriye dayalı başlangıç adımları. Sorumluları ve uygulanacak işleri ekibinizle belirleyin.')}</p>
    <div class="table"><table><thead><tr>
@@ -167,7 +218,7 @@
     </tr>{/each}</tbody>
    </table></div>
    {:else}<p class="fine">{$t('There is no eligible experiment result for this dataset.','Bu veri için uygun deney sonucu bulunmuyor.')}</p>{/if}
-  </section>
+  </section>{/if}
  {/if}
 </div>
 
@@ -202,15 +253,20 @@
  .keys span+span:before{background:#a4b8ea}
  .mini-matrix th,.mini-matrix td{padding:7px 5px;text-align:right;font-size:12px}
  .mini-matrix th:first-child{text-align:left}
- .action-plan table{min-width:540px}
- .action-plan th,.action-plan td{vertical-align:top}
+ .range-flow{border:1px solid var(--line);padding:15px}
+ .range-flow h2{font-size:20px;margin:0}
+ .action-plan table{min-width:520px;table-layout:fixed;white-space:normal}
+ .action-plan th,.action-plan td{text-align:left;vertical-align:top;overflow-wrap:anywhere}
+ .action-plan th:first-child{width:11%}
+ .action-plan th:nth-child(2){width:17%}
+ .action-plan th:nth-child(3){width:37%}
  @media(max-width:850px){.charts{grid-template-columns:1fr;gap:12px}}
  @media(max-width:620px){.brief-metrics{grid-template-columns:1fr 1fr}.brief-metrics div:nth-child(odd){padding-left:0}.brief-metrics div:nth-child(even){border:0}.review{padding:12px}}
  @media print{
   .report-toolbar .controls,.report-status{display:none}
   .decision-report{color:#111;print-color-adjust:exact}
   .decision-report .table{overflow:visible;max-height:none}
-  .decision-report table{min-width:0;white-space:normal}
+  .decision-report table,.decision-report .action-plan table{min-width:0;white-space:normal}
   .brief-metrics,.charts section,.review-block,tr{break-inside:avoid-page}
   .charts{gap:10px}
  }

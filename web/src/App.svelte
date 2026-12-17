@@ -7,6 +7,8 @@ import AISettings from './AISettings.svelte'
 import AIReport from './AIReport.svelte'
 import ImportMapper from './ImportMapper.svelte'
 import SegmentHelp from './SegmentHelp.svelte'
+import PeriodControls from './PeriodControls.svelte'
+import coverArt from '../../docs/cmi-cover.png?url'
 import Integrations from './Integrations.svelte'
 import ModelResults from './ModelResults.svelte'
 import Settings from './Settings.svelte'
@@ -28,6 +30,7 @@ const ids='HACD'
 $: states=[$t("Highly active","Yüksek aktif"),$t("Active","Aktif"),$t("Cooling","Soğuyan"),$t("Dormant","Hareketsiz")]
 let actions:Record<string,string>
 $: actions={import:$t("Create data version","Veri sürümü oluştur"),switch:$t("Switch version","Sürüm değiştir"),view:$t("Save view","Görünümü kaydet"),analyze:$t("Run analysis","Analizi çalıştır")}
+let timeMode:'month'|'range'|'all'='month',rangeStart=0,rangeEnd=0
 let s:any,idx=0,view='flow',pick='',percent=true,chat=false,question='',reply:any,plan:any,error='',job='',busy=false,notice='',filter='',sort=false
 let active=45,source='csv',start='',end='',g1='',g2='',peer='',topic='migration',resume=false
 let importFile:File|undefined,inspection:any=null,mapping:Record<string,number>={}
@@ -50,7 +53,10 @@ const sum=(a:number[])=>a.reduce((x,y)=>x+y,0)
 const tag=(src:string)=>src==='demo'?$t("Synthetic cards","Sentetik kart"):src==='uci'?'UCI Online Retail II':src.toUpperCase()
 $: data=s?.data
 $: months=data?.months??[]
-$: m=months[idx]
+$: m=months[timeMode==='month'?idx:timeMode==='all'?months.length-1:rangeEnd]
+$: fromMonth=timeMode==='range'?months[rangeStart]?.t:undefined
+$: rangeDashboard=timeMode!=='month'&&['flow','matrix','report'].includes(view)
+$: periodPage=['flow','matrix','report','cohort','models','aiReport'].includes(view)
 $: prev=months[idx-1]
 $: selected=pick&&m?.matrix?m.matrix[ids.indexOf(pick[0])][ids.indexOf(pick[1])]:null
 $: rows=m?.matrix?m.matrix.flatMap((row:number[],i:number)=>row.map((n,j)=>({
@@ -81,7 +87,7 @@ async function safe(fn:()=>Promise<any>){
 async function refresh(keep=false){
  const next=await api('/api/state')
  const changed=!keep||s?.run!==next.run||s?.ai?.revision!==next.ai.revision
- if(!keep||s?.run!==next.run){chart=true;details=true;explanation=true;idx=next.data.months.length-1;active=next.data.policy.active;percentile=next.data.policy.percentile??75;top=next.data.policy.top_percent??10;first='';offset=1;period='';band=null;focusTask='inactivity';engine='rules';turns=[];question='';resume=false;reply=null;pick='';filter=''}
+ if(!keep||s?.run!==next.run){chart=true;details=true;explanation=true;idx=next.data.months.length-1;rangeStart=0;rangeEnd=idx;timeMode='month';active=next.data.policy.active;percentile=next.data.policy.percentile??75;top=next.data.policy.top_percent??10;first='';offset=1;period='';band=null;focusTask='inactivity';engine='rules';turns=[];question='';resume=false;reply=null;pick='';filter=''}
  s=next
  if(!['csv','xlsx',...next.connections].includes(source))source='csv'
  if(changed){engine=next.ai.provider;turns=[];resume=false}
@@ -105,6 +111,7 @@ function connectionsSaved(result:any){
 }
 function openSource(kind:'sqlite'|'rest'){resetFile();source=kind;go('sources')}
 async function mcpCounts(){return (await api('/api/mcp',{})).stock}
+function timeChanged(){pick='';reply=null;filter='';first='';offset=1}
 function choose(p:string){pick=pick===p?'':p;filter=''}
 function openPlan(body:any){return safe(async()=>{plan=await api('/api/plan',body);panel.showModal()})}
 function resetFile(){importFile=undefined;inspection=null;mapping={};currency=null;decimals='dot'}
@@ -172,7 +179,7 @@ $: chartName=provider==='go'?'OpenCode Go · '+s?.ai.api_model:provider==='opena
  provider==='gemini'?'Antigravity · '+(s?.ai.chart_model||$t("Automatic","Otomatik")):
  provider==='codex'?'Codex · '+(s?.ai.codex.model||$t("Automatic","Otomatik")):s?.providers[provider]
 $: externalMode=['codex','openai','go'].includes(engine)
-$: blockedReason=externalMode?(!available?$t("Choose an analysis for commentary.","Yorum için bir analiz seçin."):!['demo','uci'].includes(s?.run)?$t("External models are disabled for this dataset.","Bu veri sürümünde dış model kapalı."):s?.live===0?$t("Request limit reached. Review AI settings.","İstek sınırı doldu. AI Ayarlarını kontrol edin."):''):''
+$: blockedReason=rangeDashboard?$t('Use the AI report for this date range or switch to a monthly view for chat.','Bu tarih aralığı için AI raporunu, sohbet için Ay ay görünümünü kullanın.'):externalMode?(!available?$t("Choose an analysis for commentary.","Yorum için bir analiz seçin."):!['demo','uci'].includes(s?.run)?$t("External models are disabled for this dataset.","Bu veri sürümünde dış model kapalı."):s?.live===0?$t("Request limit reached. Review AI settings.","İstek sınırı doldu. AI Ayarlarını kontrol edin."):''):''
 function configured(delta:any){
  s={...s,...delta,cached:[],resumable:[]}
  engine=delta.ai.provider;resume=false;turns=[];question='';reply=null
@@ -203,7 +210,7 @@ function resizeKey(e:KeyboardEvent){
  paneWidth=Math.max(paneMin,Math.min(paneMax,next))
  e.preventDefault()
 }
-$: available=['flow','matrix','cohort','models','sources','report'].includes(view)
+$: available=!rangeDashboard&&['flow','matrix','cohort','models','sources','report'].includes(view)
 $: context=available?{view,selected:['flow','matrix','report'].includes(view)?pick:'',
  first:view==='cohort'?first:'',offset:view==='cohort'?offset:1,
  task:view==='models'?focusTask:'inactivity',period:view==='models'?period:'',band:view==='models'?band:null}:null
@@ -370,7 +377,9 @@ function heat(i:number,j:number,n:number,den:number){
 {#key $lang}
 <AISettings bind:this={connections} state={s} {api} saved={configured}/>
 <header inert={chat&&width<=1180}>
- <button class="brand" on:click={()=>go('flow')} aria-label={$t("CMI home","CMI ana sayfa")}><svg width="33" height="32" viewBox="0 0 34 32" aria-hidden="true"><path d="M0 5h10c9 0 7 22 16 22h8M0 16h34M0 27h10c9 0 7-22 16-22h8" fill="none" stroke="#002FA7" stroke-width="5"/></svg>CMI</button>
+ <button class="brand" on:click={()=>go('flow')} aria-label={$t('CMI home','CMI ana sayfa')}>
+ <span class="brand-wordmark" aria-hidden="true" style:background-image={'url('+coverArt+')'}></span>
+ </button>
  <span class="subtitle">Customer Migration Intelligence</span>
  <div class="spacer"></div>
  <select aria-label={$t("Data version","Veri sürümü")} disabled={busy} value={s.run} on:change={e=>{openPlan({kind:'switch',target:e.currentTarget.value}); e.currentTarget.value=s.run}}>
@@ -397,17 +406,21 @@ function heat(i:number,j:number,n:number,den:number){
  <div><div class="eyebrow">{tag(data.source)} · {data.quality.currency}</div><h1>{titles[view]}</h1></div>
  <div class="bar">
  {#if available}<button class="ai-trigger" class:chosen={chat} aria-expanded={chat} on:click={()=>openAnalysis()}><Icon name="ai"/>{$t("AI analysis","AI Analiz")}</button>{/if}
- {#if !['sources','integrations','history','updates','settings','models'].includes(view)}
- <select aria-label={$t("Snapshot date","Kesit tarihi")} bind:value={idx} on:change={()=>{pick='';reply=null}}>
- {#each months as o,i}<option value={i}>{date(o.t)}</option>{/each}
- </select>
- {#if view!=='aiReport'}<button aria-label={$t("Save view","Görünümü kaydet")} title={$t("Save","Kaydet")} on:click={()=>save()}><Icon name="save"/></button>{/if}
+ {#if periodPage}
+  <PeriodControls {months} bind:mode={timeMode} bind:index={idx} bind:start={rangeStart} bind:end={rangeEnd}
+   showMonth={view!=='models'} disabled={busy} changed={timeChanged}/>
+  {#if timeMode==='month'&&['flow','matrix','cohort','report'].includes(view)}
+   <button aria-label={$t('Save view','Görünümü kaydet')} title={$t('Save','Kaydet')} on:click={()=>save()}><Icon name="save"/></button>
+  {/if}
  {/if}
- <button disabled={busy} class="bi" aria-label="BI" on:click={download} title={$t("Download BI package","BI paketini indir")}><Icon name="download"/><span>BI</span></button>
+ <button disabled={busy} class="bi" aria-label="BI" on:click={download} title={$t('Download the full dataset BI package','Tüm veri setinin BI paketini indir')}><Icon name="download"/><span>BI</span></button>
  </div>
 </div>
 {#if data.policy.late||data.policy.gaps.length}<p class="warn">{$t("Late records or coverage gaps detected. Forecasting is disabled.","Geç kayıt veya veri boşluğu var. Tahmin kapalı.")}</p>{/if}
-{#if ['flow','matrix','report'].includes(view)}
+{#if rangeDashboard}
+ <AIReport state={s} at={m.t} mode={timeMode} {fromMonth} {api} overview showFlow={view==='flow'}
+  openReport={()=>go('aiReport')} settings={()=>connections.open()} usage={reportUsage}/>
+{:else if ['flow','matrix','report'].includes(view)}
  {#if m.stock}
  {#if view==='report'}
  <div class="customize"><span>{$t("Report contents","Rapor bileşenleri")}</span>
@@ -421,7 +434,7 @@ function heat(i:number,j:number,n:number,den:number){
  <div><div class="cap"><b>{ids[i]}</b>{name}
  <SegmentHelp index={i} {name} policy={data.policy} currency={data.quality.currency}/>
  </div><strong>{num(m.stock[i])}</strong>
- <div class="delta">{prev?.stock?signed(m.kpi.delta[i])+$t(" customers"," kişi"):$t("First snapshot","İlk kesit")}</div>
+ <div class="delta">{m.kpi&&prev?.stock?signed(m.kpi.delta[i])+$t(" customers"," kişi"):$t("First snapshot","İlk kesit")}</div>
  <svg viewBox="0 0 110 32" aria-hidden="true"><path d={spark(months.slice(0,idx+1),i)} fill="none" stroke="#002FA7" stroke-width="2"/></svg>
  </div>
  {/each}
@@ -500,7 +513,7 @@ function heat(i:number,j:number,n:number,den:number){
  {:else}<p>{$t("No comparable prior snapshot for this month.","Bu kesitte karşılaştırılabilir önceki ay bulunmuyor.")}</p>{/if}
  <p class="fine">{$t("H threshold ·","H eşiği ·")} {data.policy.f??'—'} {$t("invoices and","belge ve")} {num(data.policy.m/100)} {data.quality.currency} {$t("· A/H within","· A/H son")} {data.policy.active} {$t("days · C through 90 days · D over 90 days.","gün · C en çok 90 gün · D 90 günden uzun.")}</p>
 {:else if view==='cohort'}
-<Cohorts {data} cutoff={m.t} bind:first bind:offset ask={()=>openAnalysis(true)}/>
+<Cohorts {data} cutoff={m.t} start={fromMonth} bind:first bind:offset ask={()=>openAnalysis(true)}/>
 {:else if view==='settings'}
 <Settings policy={data.policy} bind:active bind:percentile bind:top {preview} {busy}
  canRestore={['demo','uci'].includes(data.source)&&s.run!==data.source}
@@ -524,12 +537,12 @@ function heat(i:number,j:number,n:number,den:number){
 {#key s.run}
 {#each ['migration','inactivity'] as k}
 {#if data.models[k]}
-<ModelResults task={data.models[k]} binary={k==='inactivity'} exploratory={data.models.exploratory} top={data.policy.top_percent??10} focus={focusModel}/>
+<ModelResults task={data.models[k]} binary={k==='inactivity'} exploratory={data.models.exploratory} top={data.policy.top_percent??10} from={fromMonth} through={timeMode==='range'?m.t:undefined} showTrend={timeMode!=='month'} focus={focusModel}/>
 {/if}
 {/each}
 {/key}
 {:else if view==='aiReport'}
-<AIReport state={s} at={m.t} {api} settings={()=>connections.open()} usage={reportUsage}/>
+<AIReport state={s} at={m.t} mode={timeMode} {fromMonth} {api} settings={()=>connections.open()} usage={reportUsage}/>
 {:else if view==='sources'}
 <section><div class="chartHead"><h2>{$t("Import and validate","Veri al ve doğrula")}</h2>
  <button on:click={()=>go('integrations')}>{$t('Manage connections','Bağlantıları yönet')}</button></div>
@@ -594,7 +607,7 @@ function heat(i:number,j:number,n:number,den:number){
 <h2>{$t("Data versions","Veri sürümleri")}</h2>
 {#each s.runs as r}<div class="record"><b>{tag(r[1])}</b><span>{r[0]}</span><button disabled={busy||r[0]===s.run} on:click={()=>openPlan({kind:'switch',target:r[0]})}>{r[0]===s.run?$t("Current","Etkin"):$t("Restore version","Bu sürüme dön")}</button></div>{/each}
 <h2>{$t("Saved views","Kaydedilen görünümler")}</h2>
-{#each s.views as v}<div class="record">{titles[v[2].view]} · {v[2].date} · {v[1]}<button disabled={s.run!==v[1]} on:click={()=>{go(v[2].view);idx=months.findIndex((o:any)=>o.t===v[2].date);pick=v[2].selected;percent=v[2].percent;chart=v[2].chart??true;details=v[2].details??true;explanation=v[2].explanation??true}}>{$t("Open","Aç")}</button></div>
+{#each s.views as v}<div class="record">{titles[v[2].view]} · {v[2].date} · {v[1]}<button disabled={s.run!==v[1]} on:click={()=>{timeMode='month';go(v[2].view);idx=months.findIndex((o:any)=>o.t===v[2].date);pick=v[2].selected;percent=v[2].percent;chart=v[2].chart??true;details=v[2].details??true;explanation=v[2].explanation??true}}>{$t("Open","Aç")}</button></div>
 {:else}<p>{$t("No saved views yet.","Henüz kayıt yok.")}</p>{/each}
 <h2>{$t("Last 60 actions","Son 60 işlem")}</h2>
 {#each s.logs as l}<div class="record">{new Date(l[0]*1000).toLocaleString($locale)} <b>{l[1]}</b><span>{l[2]} · {l[3]}</span></div>{/each}

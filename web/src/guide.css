@@ -64,3 +64,4 @@ header select.language{flex:none;width:62px;padding:5px;font-weight:600;color:va
 .chat-resize:hover,.chat-resize:focus-visible,.resizing .chat-resize{background:#002fa71a;outline:0}
 .chat-resize:focus-visible::before,.resizing .chat-resize::before{background:var(--blue)}
 .resizing{cursor:col-resize;user-select:none}
+.brand-wordmark{display:block;flex:none;width:58px;height:27px;background-repeat:no-repeat;background-size:751px auto;background-position:-24px -75px}

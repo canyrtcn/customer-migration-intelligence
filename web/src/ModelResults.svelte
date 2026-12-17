@@ -2,10 +2,14 @@
  import {t,locale,percent} from './i18n'
  import Help from './Help.svelte'
  import Icon from './Icon.svelte'
+ import TimeSeries from './TimeSeries.svelte'
  export let task:any
  export let binary:boolean
  export let exploratory:boolean
  export let top:number
+ export let from:string|undefined=undefined
+ export let through:string|undefined=undefined
+ export let showTrend=false
  export let focus:(binary:boolean,period:string,band:number|null,open:boolean)=>void
  let selected=''
  let band:number|null=null
@@ -30,8 +34,13 @@
  }
  const required=binary?3:4
  const periods=binary?5:6
- $: rows=task.detail.filter((r:any)=>r.model===task.candidate)
+ $: monthly=task.detail.filter((r:any)=> (!from||r.t>=from)&&(!through||r.t<=through))
+ $: months=[...new Set<string>(monthly.map((r:any)=>r.t))].sort()
+ $: trend=models.map(name=>({name:methodName(name),values:months.map(at=>
+      monthly.find((r:any)=>r.model===name&&r.t===at)?.loss??null)}))
+ $: rows=monthly.filter((r:any)=>r.model===task.candidate)
  $: row=rows.find((r:any)=>r.t===selected)??rows[0]
+ $: if(selected&&row?.t!==selected)band=null
  $: passed=task.passed&&!exploratory
  $: enough=task.candidate&&task.reference&&task.test[task.candidate]!=null&&models.slice(0,binary?3:2).every(m=>task.test[m]!=null&&task.validation[m]!=null)
  $: marked=band!=null&&row?.bands?row.bands[band]:null
@@ -51,7 +60,7 @@
 <div class="chartHead">
  <div><div class="eyebrow">{binary?$t("Inactivity risk","Hareketsizlik riski"):$t("Segment forecast","Segment tahmini")}</div>
  <h2>{binary?$t("No purchase for 60 days","60 gün alışveriş yapmama"):$t("Next month’s distribution","Gelecek ayın dağılımı")}</h2></div>
- <button on:click={()=>focus(binary,row?.t||'',band,true)}><Icon name="ai"/>{$t("Analyze with AI","AI ile analiz et")}</button>
+ <button disabled={!row} on:click={()=>focus(binary,row?.t||'',band,true)}><Icon name="ai"/>{$t("Analyze with AI","AI ile analiz et")}</button>
 </div>
 <p>{binary?$t("Estimates the chance of making no purchase in the next 60 days for customers with a purchase in the last 90 days and at least 30 days of history.","Son 90 günde alışverişi ve en az 30 gün gözlenen geçmişi olanların sonraki 60 günde alışveriş yapmama olasılığını inceler."):$t("Predicts how current customers will be distributed next month. New arrivals are excluded.","Bugün gördüğümüz müşterilerin bir ay sonra gruplara nasıl dağılacağını tahmin eder. Yeni gelenler karşılaştırmaya alınmaz.")}</p>
 <div class="decision" class:passed>
@@ -85,6 +94,11 @@
  </table>
 </div>
 <p class="fine">{$t("The blue row identifies the candidate. The first two numbers show the average monthly","Mavi satır seçilen adayı gösterir. İlk iki sayı")} {binary?$t("Brier score","Brier skoru"):$t("sum of squared share errors","grup paylarının kare hataları toplamı")}{$t(". Lower is better."," için aylık ortalamadır. Daha küçük değer daha iyi.")}</p>
+{#if showTrend}
+ <p class="fine">{$t('The method scores above describe the original validation and test split. The chart filters the test months shown.','Yukarıdaki yöntem puanları orijinal doğrulama ve test bölümlerine aittir. Grafik yalnız seçili test aylarını gösterir.')}</p>
+ <TimeSeries title={binary?$t('Brier score by test month','Test aylarına göre Brier skoru'):$t('Distribution error by test month','Test aylarına göre dağılım hatası')}
+  dates={months} series={trend} decimals={4}/>
+{/if}
 {#if row}
 <details class="month-detail" open={binary} on:toggle={e=>{if(e.currentTarget.open)focus(binary,row.t,band,false)}}>
  <summary>{binary?$t("Monthly error and calibration","Aylık hata ve kalibrasyon"):$t("Monthly forecasts and outcomes","Aylık tahmin ve gerçekleşme")}</summary>

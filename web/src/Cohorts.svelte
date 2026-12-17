@@ -4,6 +4,7 @@
  import Icon from './Icon.svelte'
  export let data:any
  export let cutoff:string
+ export let start:string|undefined=undefined
  export let first:string
  export let offset:number
  export let ask:()=>void
@@ -14,7 +15,7 @@
  const month=(s:string,n:number)=>{const d=new Date(s);d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10)}
  const label=(s:string)=>new Date(s+'T00:00:00').toLocaleDateString($locale,{month:'short',year:'numeric'})
  $: cells=new Map<string,number>(data.cohorts.map(([a,b,n]:[string,string,number])=>[a+b,n]))
- $: groups=[...new Set<string>(data.cohorts.map((r:any)=>r[0]))].filter(f=>month(f,1)<=cutoff)
+ $: groups=[...new Set<string>(data.cohorts.map((r:any)=>r[0]))].filter(f=>(!start||f>=start)&&month(f,1)<=cutoff)
  function makeRows(g:string[],map:Map<string,number>,end:string,gaps:string[][]){
    return g.map(f=>{
      const size=map.get(f+f)??0
@@ -40,6 +41,7 @@
  <Help title={$t("Cohorts and repeat purchases","Kohort ve geri dönüş")} meaning={$t("A cohort groups people by the month of their first observed purchase. Count each person at most once per follow-up month.","Bir kohort, ilk alışverişini aynı ayda gördüğümüz kişilerden oluşur. Başlangıç grubundaki her kişi ayda bir kez sayılır.")} formula={$t("Repeat rate = original members who bought that month ÷ starting group size × 100","Dönüş oranı = o ay alışveriş yapan grup üyesi ÷ başlangıçtaki kişi sayısı × 100")} example={current&&selected?.valid?number(selected.n)+' ÷ '+number(current.size)+' × 100 = '+pct(selected.rate)+$t(". Next month uses the same denominator.",". Sonraki ayın paydası da aynı kalır."):''}/>
 </h2>
 <p>{$t("Each row follows people who started in the same month. +1 is the following month and +2 is the second month. Someone can skip a month and return later.","Her satır aynı ayda başlayan bir gruptur. +1 ilk alışverişten sonraki ayı, +2 ikinci ayı gösterir. Bir ayı atlayan kişi sonraki ay yine sayılabilir.")}</p>
+{#if start}<p class="fine">{$t('Rows start within the selected months. Follow-up ends at the selected cutoff.','Satırlar seçilen aylarda başlayan kohortları gösterir. Takip seçilen son kesitte biter.')}</p>{/if}
 {#if current&&selected?.valid}
 <div class="readout">
  <div><span class="eyebrow">{label(first)} · +{offset} {$t("months","ay")}</span>

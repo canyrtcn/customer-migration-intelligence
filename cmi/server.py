@@ -13,7 +13,7 @@ from .ingest import check, PublicError
 from .import_mapping import Mapping, inspect as inspect_columns
 from .assistant import answer,design,MODELS,local_tool
 from .export import package
-from .reporting import snapshot, brief_prompt, read_brief, excel
+from .reporting import SECTIONS, snapshot, brief_prompt, read_brief, excel
 from .integrations import Integration
 from .updates import Updater
 from .assistant import codex_explanation,intent,private
@@ -72,6 +72,8 @@ class Revert(Strict):
     target:str=Field(max_length=24)
 class Report(Strict):
     run:str=Field(max_length=32)
+    mode:Literal['month','range','all']='month'
+    start:str|None=Field(default=None,pattern=r'^\d{4}-\d{2}-\d{2}$')
     date:str=Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
     language:Literal['en','tr']='en'
     revision:int=Field(ge=0)
@@ -390,9 +392,9 @@ def create(root,origin,secret):
     def report(operation:Literal['view','generate','export'],x:Report):
         current=ws.current()
         check(x.run==current['run'],'Sürüm değişti')
-        evidence=snapshot(current['data'],x.run,x.date,x.language)
+        evidence=snapshot(current['data'],x.run,x.date,x.language,mode=x.mode,start=x.start)
         check(x.revision==ai.revision,'AI ayarları değişti. Sayfayı yenileyin.')
-        key=(x.run,current['rev'],x.date,x.language,ai.revision)
+        key=(x.run,current['rev'],x.mode,x.start,x.date,x.language,ai.revision)
         narrative=reports.get(key)
         if operation=='generate':
             check(x.consent and ai.provider in ('go','openai','codex','local'),'Rapor için model bağlantısı ve onay gerekli.')
@@ -406,10 +408,15 @@ def create(root,origin,secret):
                 instructions,task=brief_prompt(evidence)
                 ws.audit('report',x.run,ai.provider)
                 reply=report_text(ai,instructions,task,secrets.token_hex(16))
-                sections=read_brief(reply,task,secret=ai.api.key.get_secret_value() if ai.api else '')
+                sections=read_brief(reply.text,task,partial=reply.partial,
+                                    secret=ai.api.key.get_secret_value() if ai.api else '')
+                if reply.partial:
+                    ws.audit('report-partial',x.run,ai.provider)
                 actual=ws.current()
                 check(actual['run']==x.run and actual['rev']==current['rev'],'Sürüm değişti')
-                narrative=dict(sections=sections,provider=ai.provider,model=ai.api.model if ai.api else
+                narrative=dict(sections=sections,partial=reply.partial,
+                               missing=[name for name in SECTIONS if name not in sections],
+                               provider=ai.provider,model=ai.api.model if ai.api else
                                ai.codex.get('model') if ai.provider=='codex' else ai.model)
                 if key not in reports and len(reports)>=12:
                     reports.pop(next(iter(reports)))
@@ -419,9 +426,10 @@ def create(root,origin,secret):
             finally:live.release()
         if operation=='export':
             body=excel(evidence,narrative['sections'] if narrative else None,
-                       narrative['provider'] if narrative else None)
+                       narrative['provider'] if narrative else None,
+                       partial=bool(narrative and (narrative['partial'] or narrative['missing'])))
             return Response(body,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                            headers={'Content-Disposition':f'attachment; filename="CMI-report-{x.date}.xlsx"'})
+                            headers={'Content-Disposition':f'attachment; filename="CMI-report-{evidence["scope"]["start"]}-{x.date}.xlsx"'})
         return dict(**evidence,narrative=narrative,live=ai.left,used=ai.used)
 
     @api.post('/api/chart')

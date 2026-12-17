@@ -11,13 +11,14 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
 
-from cmi.ai_settings import GO_COMPLETIONS, GO_MODELS, GO
+from cmi.ai_settings import GO_COMPLETIONS, GO_MODELS, GO, ModelOutput, visible_output, provider_output
 from cmi.credentials import CredentialStore
 from cmi.server import create
+from cmi.reporting import snapshot
 
 KEY='fixture-secret-'+'test-value-'*4
 MODEL=dict(id='deepseek-v4.1-flash',name='DeepSeek test',type='chat',recommended_api='chat-completions',
-           modalities=dict(output=['text']))
+           modalities=dict(output=['text']),capabilities=dict(reasoning=dict(effort=['low','high','max'])))
 
 
 class DecisionWorkflows(TestCase):
@@ -98,7 +99,7 @@ class DecisionWorkflows(TestCase):
         self.assertEqual(result['metrics']['entering_d'],77)
         self.assertEqual(result['metrics']['reactivated'],82)
         mock='[summary]\nHareketsizliğe 77 kişi geçti.\n[findings]\n82 kişi yeniden aktifleşti.\n[actions]\nKontrol grubu ayırın.\n[limits]\n999999 kişi kayboldu. Sebep bilinmiyor.'
-        with patch('cmi.server.report_text',return_value=mock) as generate:
+        with patch('cmi.server.report_text',return_value=ModelOutput(mock)) as generate:
             self.assertEqual(self.client.post('/api/report/generate',json=body).status_code,400)
             generate.assert_not_called()
             response=self.client.post('/api/report/generate',json=body|dict(consent=True))
@@ -120,6 +121,92 @@ class DecisionWorkflows(TestCase):
         older=self.client.post('/api/report/view',json=body|dict(date='2011-06-01')).json()
         self.assertIsNone(older['narrative'])
         self.assertTrue(all(not task['ready'] for task in older['evaluation']))
+
+    def test_report_recovers_complete_passages_from_limited_go_reply(self):
+        self.assertEqual(self.use_go().status_code,200)
+        calls=[]
+        def reply(url,**opts):
+            if url==GO_MODELS:
+                return {'data':[MODEL]}
+            if url==GO+'/v1/usage':
+                return {'usage':{period:{'status':'ok','percent':2} for period in ('rolling','weekly','monthly')}}
+            self.assertEqual(url,GO_COMPLETIONS)
+            self.assertEqual(opts['body']['reasoning_effort'],'low')
+            self.assertEqual(opts['body']['max_tokens'],4096)
+            self.assertRegex(opts['session'],r'^[a-f0-9]{32}$')
+            calls.append(url)
+            return dict(choices=[dict(finish_reason='length',message=dict(
+                reasoning_content='Hidden reasoning is irrelevant.',
+                content='[summary]\n77 customers became dormant.\n[actions]\nReview the cooling segment. An unfinished suggestion'))])
+        with patch('cmi.ai_settings.request_json',side_effect=reply):
+            body=dict(run='demo',date='2011-12-01',language='en',revision=1,consent=True)
+            res=self.client.post('/api/report/generate',json=body)
+        self.assertEqual(res.status_code,200,res.text)
+        self.assertEqual(len(calls),1)
+        info=res.json()['narrative']
+        self.assertTrue(info['partial'])
+        self.assertEqual(info['sections']['summary'],'77 customers became dormant.')
+        self.assertEqual(info['sections']['actions'],'Review the cooling segment.')
+        self.assertNotIn('Hidden reasoning',res.text)
+        self.assertNotIn('unfinished',res.text)
+        self.assertIn('limits',info['missing'])
+
+    def test_range_reports_sum_pairs_and_preserve_endpoint_stocks(self):
+        state=self.client.get('/api/state').json()
+        endpoint='/api/report/view'
+        body=dict(run='demo',date='2011-12-01',language='en',revision=0)
+        months=state['data']['months']
+        start=months[-4]['t']
+        report=self.client.post(endpoint,json=body|dict(mode='range',start=start)).json()
+        self.assertEqual(len(report['trend']),4)
+        self.assertEqual(report['previous_date'],start)
+        pairs=months[-3:]
+        kpis=[m['kpi'] for m in pairs]
+        self.assertEqual(report['scope']['comparisons'],3)
+        self.assertEqual(report['metrics']['entering_d'],sum(k['entering_d'] for k in kpis))
+        self.assertEqual(report['metrics']['reactivated'],sum(k['returning'] for k in kpis))
+        n=sum(k['denominators'][3] for k in kpis)
+        self.assertEqual(report['metrics']['return_denominator'],n)
+        self.assertAlmostEqual(report['metrics']['return_rate'],sum(k['returning'] for k in kpis)/n)
+        self.assertEqual(report['matrix'][2][3],sum(m['matrix'][2][3] for m in pairs))
+        self.assertEqual(report['metrics']['customers'],sum(months[-1]['stock']))
+        self.assertEqual(report['segments'][0]['change'],months[-1]['stock'][0]-months[-4]['stock'][0])
+        workbook=self.client.post('/api/report/export',json=body|dict(mode='range',start=start)).content
+        wb=load_workbook(io.BytesIO(workbook))
+        self.assertEqual(wb['Trend'].max_row,5)
+        self.assertEqual(len(wb['Trend']._charts),1)
+        wb.close()
+        total=self.client.post(endpoint,json=body|dict(mode='all')).json()
+        self.assertEqual(total['scope']['months'],len(months))
+        self.assertEqual(total['scope']['comparisons'],len(months)-1)
+        self.assertEqual(total['scope']['start'],months[0]['t'])
+        self.assertEqual(self.client.post(endpoint,json=body|dict(mode='range',start='2012-03-01')).status_code,400)
+
+    def test_range_skips_uncovered_months_and_gives_single_month_no_transitions(self):
+        data=self.client.get('/api/state').json()['data']
+        months=data['months']
+        at=months[-1]['t']
+        before=months[-4]['t']
+        months[-3]['stock']=None
+        brief=snapshot(data,'demo',at,'en',mode='range',start=before)
+        self.assertEqual(brief['scope']['covered'],3)
+        self.assertEqual(brief['scope']['comparisons'],1)
+        self.assertIsNone(brief['trend'][1]['counts'])
+        self.assertEqual(brief['metrics']['return_denominator'],months[-1]['kpi']['denominators'][3])
+        single=snapshot(data,'demo',at,'en',mode='range',start=at)
+        self.assertIsNone(single['matrix'])
+        self.assertIsNone(single['metrics']['return_rate'])
+
+    def test_stop_reason_is_not_masked_when_no_visible_text_or_content_filtered(self):
+        parts=[dict(type='message',role='assistant',content=[dict(type='output_text',text='A complete sentence.')])]
+        result=dict(status='incomplete',incomplete_details=dict(reason='max_output_tokens'),output=parts)
+        self.assertEqual(visible_output(result,'responses'),ModelOutput('A complete sentence.',True))
+        with self.assertRaises(ValueError):
+            provider_output(result,'responses')
+        with self.assertRaisesRegex(ValueError,'çıktı sınırına'):
+            visible_output(result|dict(output=[dict(type='reasoning',summary=[])]),'responses')
+        with self.assertRaises(ValueError):
+            visible_output(result|dict(incomplete_details=dict(reason='content_filter')),'responses')
 
     def test_turkish_csv_mapping_and_missing_optional_fields(self):
         first='Müşteri No;Fatura;İşlem Tarihi;Net Tutar;Ignore\n'
