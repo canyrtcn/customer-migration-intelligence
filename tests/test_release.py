@@ -29,7 +29,7 @@ class GoRelease(TestCase):
         return self.client.get('/api/state').json()
 
     def chart(self,**params):
-        req={'run':'demo','provider':'ember','topic':'migration'}
+        req={'run':'demo','provider':'ember','topic':'migration','consent':True,'ai_revision':0}
         return self.client.post('/api/chart',json=req|params)
 
     def test_exact_models(self):
@@ -59,6 +59,8 @@ class GoRelease(TestCase):
     def test_cache_and_run_must_match(self):
         self.assertEqual(self.chart(run='uci').status_code,400)
         self.assertEqual(self.chart(cached_only=True).status_code,400)
+        self.assertEqual(self.chart(consent=False).status_code,400)
+        self.assertEqual(self.chart(ai_revision=9).status_code,400)
         self.assertEqual(self.state()['live'],2)
         self.design.assert_not_called()
 

@@ -6,6 +6,10 @@ build-backend = "uv_build"
 name = "customer-migration-intelligence"
 version = "1.6.0"
 description = "Local customer movement analytics, cohort tracking and time-based evaluation"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "canyrtcn" }]
 requires-python = ">=3.13,<3.14"
 dependencies = [
   "defusedxml==0.7.1",
@@ -25,6 +29,10 @@ secure-store = ["keyring>=25,<26; sys_platform != 'win32'"]
 [project.scripts]
 cmi = "cmi.server:main"
 cmi-mcp = "cmi.mcp:main"
+
+[project.urls]
+Homepage = "https://github.com/canyrtcn/customer-migration-intelligence"
+Repository = "https://github.com/canyrtcn/customer-migration-intelligence"
 
 [tool.uv.build-backend]
 module-name = "cmi"

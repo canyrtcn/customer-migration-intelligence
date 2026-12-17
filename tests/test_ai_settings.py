@@ -62,7 +62,11 @@ class Connections(TestCase):
         return data.json()
 
     def test_default_offline_and_greeting(self):
-        self.assertEqual(self.state()['live'],0)
+        state=self.state()
+        self.assertEqual(state['live'],0)
+        self.assertEqual(state['about']['license'],'Apache-2.0')
+        self.assertEqual(state['about']['author_url'],'https://github.com/canyrtcn')
+        self.assertEqual(state['about']['repo_url'],'https://github.com/canyrtcn/customer-migration-intelligence')
         self.assertIn('Buradayım',self.ask(text='merhaba').json()['message'])
         self.assertEqual(self.ask(text=self.key).status_code,400)
         self.assertIn('28 ÷ 45',self.ask().json()['message'])
@@ -189,10 +193,12 @@ class Connections(TestCase):
 
     def test_codex_follow_up_is_scoped_and_optional_limit_is_unbounded(self):
         spec=dict(provider='codex',model='custom-access',effort='high')
-        approval=dict(codex=True,language='en',conversation='e'*32,ai_revision=1)
+        approval=dict(codex=True,api_consent=True,language='en',conversation='e'*32,ai_revision=1)
         with patch('cmi.ai_settings.inspect_connection'),patch('cmi.assistant.exe',return_value='mock'), \
                 patch('cmi.assistant.codex_request',return_value={'fact':'read','comment':'Look for repeat purchases.'}) as send:
             self.assertIsNone(self.post(spec).json()['live'])
+            self.assertEqual(self.ask(**(approval|dict(api_consent=False))).status_code,400)
+            send.assert_not_called()
             for i in range(12):
                 res=self.ask(**approval,text=f'Explain group {i}').json()
                 self.assertEqual(res['router'],'codex')

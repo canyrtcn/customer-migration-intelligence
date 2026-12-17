@@ -25,6 +25,9 @@ const fixture=createServer(async(req,res)=>{
  if(req.url==='/events' && req.method==='GET'){
    if(req.headers.authorization!=='Bearer '+fixtureToken){res.writeHead(401).end();return}
    send({events:[{event_id:'fixture',customer:'demo',invoice:'order',at:'2024-01-01',kind:'purchase',amount:35,currency:'TRY',available:''}],next:null})
+ }else if(req.url==='/fastapi-events' && req.method==='GET'){
+   if(req.headers['x-api-key']!==fixtureToken){res.writeHead(401).end();return}
+   send({items:[{event_id:'fa1',customer:'demo',invoice:'order1',at:'2024-01-02',kind:'purchase',amount:42.5,currency:'TRY',extra_col:'ok'}]})
  }else if(req.url==='/mcp'&&req.method==='POST'){
    const chunks=[]
    for await (const chunk of req)chunks.push(chunk)
@@ -68,7 +71,7 @@ try{
  await click('First seen calculation guide')
  await page.getByText(/first recorded purchase falls/).waitFor()
  await click('Close explanation')
- for(const name of ['Transition matrix','Cohorts','Experiments','Parameters','Data sources','Integrations','Executive report','Activity log','Updates','Portfolio flow']){
+ for(const name of ['Transition matrix','Cohorts','Experiments','Settings','Data sources','Executive report','Activity log','Updates','Portfolio flow']){
    await click(name)
    await page.locator('main h1').filter({hasText:name}).waitFor()
    assert.doesNotMatch(await page.locator('main').innerText(),/[şŞğĞİıüÜçÇöÖ]/,name)
@@ -123,7 +126,7 @@ try{
  })
  await page.route('**/api/ask',async route=>{
    const body=route.request().postDataJSON()
-   assert(body.codex&&!body.local_model&&body.context.view==='cohort'&&body.language==='en')
+   assert(body.codex&&body.api_consent&&!body.local_model&&body.context.view==='cohort'&&body.language==='en')
    assert(!body.history&&!body.data&&!body.key)
    if(sent)assert.equal(body.conversation,conversation)
    conversation=body.conversation
@@ -271,16 +274,20 @@ try{
  await lang.selectOption('en')
  await page.getByRole('heading',{name:'Portfolio flow'}).waitFor()
  await page.setViewportSize({width:1180,height:850})
- await click('Integrations')
- await click('REST API')
- await page.getByLabel('Events endpoint').fill(fixtureURL+'/events')
- await page.getByLabel('Bearer token (optional)',{exact:true}).fill(fixtureToken)
+ await click('Settings')
+ await page.getByRole('link',{name:'GitHub · @canyrtcn'}).waitFor()
+ await page.getByRole('link',{name:'Apache-2.0 License'}).waitFor()
+ await page.getByLabel('Response format',{exact:true}).selectOption('array')
+ await page.getByLabel('Authentication',{exact:true}).selectOption('api_key')
+ await page.getByLabel('Events endpoint',{exact:true}).fill(fixtureURL+'/fastapi-events')
+ await page.getByLabel('JSON list path (optional)',{exact:true}).fill('items')
+ await page.getByLabel('API key (X-API-Key)',{exact:true}).fill(fixtureToken)
  await click('Check connection')
- await page.getByText('First page received and event schema verified.').waitFor()
+ await page.getByText('Endpoint verified (1 events read).').waitFor()
  await click('Save for this session')
  await page.getByText('Connection saved for this session.').waitFor()
- assert(!await page.locator('main').innerText().then(s=>s.includes(fixtureURL)))
- assert.equal(await page.getByLabel('Bearer token (optional)',{exact:true}).inputValue(),'')
+ assert(!await page.locator('main').innerText().then(s=>s.includes(fixtureURL)||s.includes(fixtureToken)))
+ assert.equal(await page.getByLabel('API key (X-API-Key)',{exact:true}).inputValue(),'')
  await click('Go to import')
  await page.getByRole('heading',{name:'Data sources',exact:true}).waitFor()
  assert.equal(await page.locator('main .form select').first().inputValue(),'rest')
@@ -291,6 +298,15 @@ try{
  await page.getByRole('dialog').getByText(/1 rows read/).waitFor()
  await click('Cancel')
  await click('Manage connections')
+ await page.getByRole('heading',{name:'Settings',exact:true}).waitFor()
+ await page.getByLabel('Response format',{exact:true}).selectOption('paginated')
+ await page.getByLabel('Authentication',{exact:true}).selectOption('bearer')
+ await page.getByLabel('Events endpoint',{exact:true}).fill(fixtureURL+'/events')
+ await page.getByLabel('Bearer token (optional)',{exact:true}).fill(fixtureToken)
+ await click('Check connection')
+ await page.getByText('First page received and event schema verified.').waitFor()
+ await click('Save for this session')
+ await page.getByText('Connection saved for this session.').waitFor()
  await click('MCP')
  await page.getByLabel('MCP server',{exact:true}).selectOption('http')
  await page.getByLabel('MCP endpoint',{exact:true}).fill(fixtureURL+'/mcp')

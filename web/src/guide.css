@@ -65,3 +65,8 @@ header select.language{flex:none;width:62px;padding:5px;font-weight:600;color:va
 .chat-resize:focus-visible::before,.resizing .chat-resize::before{background:var(--blue)}
 .resizing{cursor:col-resize;user-select:none}
 .brand-wordmark{display:block;flex:none;width:58px;height:27px;background-repeat:no-repeat;background-size:751px auto;background-position:-24px -75px}
+.side-license{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px;font-size:12px}
+.side-license .side-link{padding:0;min-height:auto;border:0;background:transparent;color:var(--ink);font-weight:600;justify-content:flex-start;font-size:12px}
+.side-license .side-link:hover{background:transparent;color:var(--blue)}
+.side-license a,.repo-link{color:var(--blue);text-decoration:none;font-weight:550;overflow-wrap:anywhere}
+.side-license a:hover,.repo-link:hover{text-decoration:underline}

@@ -18,13 +18,14 @@ from cmi.assistant import design
 from cmi.server import create
 
 
-def wheel(ver, extra=None):
+def wheel(ver, extra=None, requires=()):
     buf = io.BytesIO()
     prefix = f"{DIST}-{ver}.dist-info/"
+    req_lines = "".join(f"Requires-Dist: {r}\n" for r in requires)
     with ZipFile(buf, "w") as archive:
         archive.writestr(
             prefix + "METADATA",
-            f"Name: customer-migration-intelligence\nVersion: {ver}\nRequires-Python: >=3.13, <3.14\n",
+            f"Name: customer-migration-intelligence\nVersion: {ver}\nRequires-Python: >=3.13, <3.14\n{req_lines}",
         )
         archive.writestr(prefix + "WHEEL", "Tag: py3-none-any\n")
         for name in (
@@ -51,8 +52,8 @@ class Registry:
         self.release("1.7.0")
         self.downloads = 0
 
-    def release(self, v, extra=None):
-        self.blob = wheel(v, extra)
+    def release(self, v, extra=None, requires=()):
+        self.blob = wheel(v, extra, requires)
         self.asset = dict(
             id=41,
             name=f"{DIST}-{v}-py3-none-any.whl",
@@ -159,6 +160,22 @@ class Releases(unittest.TestCase):
         (self.u.store / selected["digest"] / "cmi/server.py").write_text("changed")
         with self.assertRaises(ValueError):
             resolve(self.u.store, selected)
+
+    def test_optional_extra_allowed_while_changed_core_dep_rejected(self):
+        self.registry.release(
+            "1.7.0",
+            requires=("keyring>=25,<26 ; sys_platform != 'win32' and extra == 'secure-store'",),
+        )
+        info = self.u.install(self.u.inspect()["token"])
+        self.assertEqual(info["target"], "1.7.0")
+        self.u.rollback("1.7.0")
+        for bad in (
+            "keyring>=25,<26 ; extra == 'secure-store' or sys_platform == 'win32'",
+            "nonexistent-pkg==1.0.0",
+        ):
+            self.registry.release("1.8.0", requires=(bad,))
+            with self.assertRaises(ValueError):
+                self.u.install(self.u.inspect()["token"])
 
     def test_http(self):
         url = "http://127.0.0.1:45678"

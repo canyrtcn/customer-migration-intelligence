@@ -6,6 +6,7 @@
  export let state:any
  export let api:(path:string,body:any)=>Promise<any>
  export let saved:(delta:any)=>void
+ export let openIntegrations:(()=>void)|undefined=undefined
 
  let dialog:HTMLDialogElement
  let provider='codex',secret='',model='',effort='',chart='',chartModel=''
@@ -139,6 +140,12 @@
      {option[1]}<span>{option[2]}</span>
     </button>
    {/each}
+   {#if openIntegrations}
+    <button class="settings-jump" disabled={!!working} on:click={()=>{dialog.close();openIntegrations?.()}}>
+     {$t('Data & app settings →','Veri ve uygulama ayarları →')}
+     <span>{$t('REST / FastAPI · SQLite · MCP','REST / FastAPI · SQLite · MCP')}</span>
+    </button>
+   {/if}
   </div>
   <div class="editor">
    <h3>{modelLabel}</h3>
@@ -261,6 +268,7 @@
 .choices button{display:block;color:var(--ink);text-align:left;width:100%;margin-bottom:4px;border:0;border-left:3px solid transparent;border-radius:0;background:transparent;padding:12px 9px}
 .choices span,.budget span,.foot span{display:block;font-size:12px;font-weight:400;color:var(--muted);margin-top:3px}
 .choices button[aria-pressed=true],.choices button:hover{background:white;color:var(--blue);border-left-color:var(--blue)}
+.choices .settings-jump{margin-top:10px;padding-top:12px;border-top:1px solid var(--line);color:var(--blue);font-size:13px}
 .editor{padding:18px 24px;min-width:0}
 h3{margin:0;font-size:19px;letter-spacing:-.4px}
 .editor p{font-size:14px;margin:7px 0 12px}
@@ -289,6 +297,7 @@ input,select{width:100%;font-weight:400}
  .heading,.foot,.editor{padding:11px 14px}.columns{display:block}
  .choices{display:grid;grid-template-columns:1fr 1fr;padding:6px;gap:4px;border-right:0}
  .choices button{margin:0;padding:7px 6px;font-size:13px}
+ .choices .settings-jump{grid-column:1 / -1;margin-top:4px;padding-top:8px}
  .choices span{display:none}
  .foot{flex-wrap:wrap;gap:6px}.foot span{max-width:none}.actions{width:100%}
  .actions button{padding:5px;font-size:13px;flex:1}

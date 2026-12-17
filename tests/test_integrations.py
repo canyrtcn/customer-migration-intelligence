@@ -92,6 +92,80 @@ class IntegrationSettings(unittest.TestCase):
         self.assertNotIn(spec['token'],self.client.get('/api/state').text)
         self.assertEqual(self.post('disconnect',kind='mcp').json()['info']['mcp'],'demo')
 
+    def test_fastapi_array_rows_path_and_api_key_auth(self):
+        origin='https://fastapi.invalid/events'
+        token='fixture-fastapi-key-987654'
+        item=dict(event_id='fa1',customer='c1',invoice='inv1',at='2024-01-10',
+                  kind='purchase',amount=120.5,currency='TRY',extra_column='ignored')
+        def serve(req):
+            self.assertEqual(req.method,'GET')
+            self.assertEqual(str(req.url),origin)
+            self.assertEqual(req.headers.get('x-api-key'),token)
+            self.assertNotIn('authorization',req.headers)
+            return httpx.Response(200,json={'data':{'items':[item]}})
+        spec=dict(kind='rest',address=origin,token=token,rest_format='array',rows_path='data.items',auth='api_key')
+        self.assertEqual(self.post('check',kind='rest',address=origin,auth='api_key').status_code,400)
+        self.assertEqual(self.post('check',kind='rest',address=origin,rest_format='paginated',rows_path='data.items').status_code,400)
+        real_client=httpx.Client
+        with patch('cmi.connectors.httpx.Client',side_effect=lambda **kw: real_client(
+                transport=httpx.MockTransport(serve))):
+            probed=self.post('check',**spec)
+            self.assertEqual(probed.status_code,200,probed.text)
+            self.assertEqual(probed.json()['detail']['rows'],1)
+            saved=self.post('save',**spec)
+            self.assertEqual(saved.status_code,200,saved.text)
+            self.assertEqual(saved.json()['info']['rest'],{'format':'array','auth':'api_key'})
+            output=saved.text+self.client.get('/api/state').text
+            self.assertNotIn(origin,output)
+            self.assertNotIn(token,output)
+            self.assertNotIn('data.items',output)
+            preview=self.client.post('/api/stage?source=rest&start=2024-01-01&end=2024-06-01',content='')
+            self.assertEqual(preview.status_code,200,preview.text)
+            self.assertEqual(preview.json()['plan']['quality']['customers'],1)
+            self.assertEqual(preview.json()['plan']['quality']['net_minor'],12050)
+            self.assertEqual(self.client.post('/api/dismiss/'+preview.json()['id'],json={}).status_code,200)
+
+    def test_fastapi_root_array_rejects_bad_types_and_guards_credentials(self):
+        origin='https://fastapi.invalid/list'
+        token='fixture-secret-integration-token'
+        valid_row=dict(event_id='fa2',customer='c2',invoice='inv2',at='2024-02-01',
+                       kind='purchase',amount=50,currency='TRY')
+        bad_row=dict(valid_row,customer={'nested':True})
+        with patch('cmi.connectors.httpx.Client',return_value=httpx.Client(
+                transport=httpx.MockTransport(lambda req: httpx.Response(200,json=[bad_row])))):
+            self.assertEqual(self.post('check',kind='rest',address=origin,rest_format='array').status_code,400)
+        with patch('cmi.connectors.httpx.Client',return_value=httpx.Client(
+                transport=httpx.MockTransport(lambda req: httpx.Response(200,json=[valid_row])))):
+            saved=self.post('save',kind='rest',address=origin,token=token,rest_format='array')
+            self.assertEqual(saved.status_code,200,saved.text)
+        # Active integration token must be blocked in chat prompts and cannot leak into AI reports.
+        self.assertEqual(self.client.post('/api/ask',json=dict(
+            run='demo',date='2011-12-01',text=f'Check {token} please',context=dict(view='flow'))).status_code,400)
+        self.assertEqual(self.post('check',kind='sqlite',address=str(self.root/'a.sqlite'),rest_format='array').status_code,400)
+        self.assertEqual(self.post('check',kind='mcp',mode='demo',rows_path='items').status_code,400)
+        # Ensure integration token cannot leak through AI decision report commentary either.
+        import os
+        from cmi.ai_settings import ModelOutput
+        key='sk-'+'fakeTestOnly'*4
+        env={k:v for k,v in os.environ.items() if not k.startswith('CMI_')}
+        origin_app='http://127.0.0.1:5989'
+        with patch.dict(os.environ,env,clear=True):
+            app_client=self.enterContext(TestClient(create(self.root/'report-guard',origin_app,'entry'),
+                                                    base_url=origin_app,
+                                                    headers={'Origin':origin_app,'x-cmi':'1'}))
+        self.assertEqual(app_client.post('/unlock',content='entry').status_code,204)
+        with patch('cmi.connectors.httpx.Client',return_value=httpx.Client(
+                transport=httpx.MockTransport(lambda req: httpx.Response(200,json=[valid_row])))):
+            self.assertEqual(app_client.post('/api/integrations/save',json=dict(
+                kind='rest',address=origin,token=token,rest_format='array')).status_code,200)
+        self.assertEqual(app_client.post('/api/ai/configure',json=dict(
+            provider='openai',model='example-model',key=key,limit=1)).status_code,200)
+        with patch('cmi.server.report_text',return_value=ModelOutput(f'[summary]\nLeaked {token}.')):
+            rep=app_client.post('/api/report/generate',json=dict(
+                run='demo',date='2011-12-01',language='en',revision=1,consent=True))
+            self.assertEqual(rep.status_code,400)
+            self.assertNotIn(token,rep.text)
+
 
 class StreamableHTTP(unittest.TestCase):
     def test_modern_sse_and_legacy_sessions(self):

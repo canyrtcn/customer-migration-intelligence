@@ -15,7 +15,8 @@ from .assistant import answer,design,MODELS,local_tool
 from .export import package
 from .reporting import SECTIONS, snapshot, brief_prompt, read_brief, excel
 from .integrations import Integration
-from .updates import Updater
+from .updates import Updater, REPOSITORY
+from . import __version__
 from .assistant import codex_explanation,intent,private
 from .insights import describe
 from .ai_settings import Session, CatalogRequest, Connection, inspect_connection, api_explanation, provider_catalog, api_chart, report_text
@@ -84,6 +85,7 @@ class Designer(Strict):
     topic:Literal['migration','cohorts','model evaluation']
     resume:bool=False
     cached_only:bool=False
+    consent:bool=False
     run:str
 
 def create(root,origin,secret):
@@ -100,11 +102,14 @@ def create(root,origin,secret):
     job_lock=threading.Lock()
     integration_lock=threading.Lock()
     ai=Session(root)
+
+    def sensitive(text):
+        return private(text) or ai.contains_credential(text) or ws.integrations.contains_credential(text)
+
     def safe_error(ex):
         if isinstance(ex,PublicError):
             msg=str(ex)
-            if len(msg)<112 and not any(c in msg for c in "'/\\") and not private(msg) and not (
-                    ai.api and ai.api.key.get_secret_value() in msg):
+            if len(msg)<112 and not any(c in msg for c in "'/\\") and not sensitive(msg):
                 return msg
         return 'İşlem reddedildi. Kapsam, şema ve yetkileri inceleyin.'
 
@@ -169,6 +174,10 @@ def create(root,origin,secret):
         run=state['run']
         integrations=ws.integrations.public()
         return dict(**state,updates=updates.status(),integrations=integrations,
+                    about=dict(version=__version__,license='Apache-2.0',author='canyrtcn',
+                               author_url='https://github.com/canyrtcn',
+                               repo_url='https://github.com/'+REPOSITORY,
+                               license_url='https://github.com/'+REPOSITORY+'/blob/main/LICENSE'),
                     resumable=[p for (r,p),sid in list(sessions.items()) if r==run and sid],
                     cached=[p+'/'+t for r,p,t in list(suggestions) if r==run],
                     connections=[kind for kind,mode in integrations['sources'].items() if mode!='off'],
@@ -294,8 +303,9 @@ def create(root,origin,secret):
         s=ws.current()
         check(x.run==s['run'],'Eski sürüm')
         check(sum([x.local_model,x.codex,x.openai,x.go])<=1,'Tek bir model seçin')
-        check(not private(x.text) and not ai.contains_credential(x.text),
-              'Dosya yolu, anahtar veya özel bilgi yazmayın.')
+        check(not sensitive(x.text),'Dosya yolu, anahtar veya özel bilgi yazmayın.')
+        if x.codex or x.openai or x.go or x.local_model:
+            check(x.api_consent and x.ai_revision==ai.revision,'Model isteği için güncel ayar ve onay gerekli.')
         def check_revision():
             check(x.ai_revision in (None,ai.revision),'AI ayarları değişti. Sayfayı yenileyin.')
         check_revision()
@@ -312,7 +322,7 @@ def create(root,origin,secret):
             try:
                 check_revision()
                 if x.openai or x.go:
-                    check(ai.api and ai.provider==provider and x.api_consent and x.ai_revision==ai.revision,'API ayarını ve ücret onayını kontrol edin.')
+                    check(ai.api and ai.provider==provider,'API ayarını ve ücret onayını kontrol edin.')
                 else:
                     check(ai.api is None and (ai.provider=='codex' or ai.revision==0),'ChatGPT bağlantısını AI Ayarları bölümünden etkinleştirin.')
                 ai.charge()
@@ -331,7 +341,7 @@ def create(root,origin,secret):
                     else:
                         protocol=ai.go_route() if x.go else None
                         focus,comment=api_explanation(ai.api,*args,session=sid,protocol=protocol,**context)
-                        check(ai.api.key.get_secret_value() not in comment,'Model yorumu denetimi geçemedi')
+                    check(not sensitive(comment),'Model yorumu denetimi geçemedi')
                     check(ws.current()['run']==x.run,'Sürüm değişti')
                     result['comment']=comment
                     if x.conversation:
@@ -410,6 +420,7 @@ def create(root,origin,secret):
                 reply=report_text(ai,instructions,task,secrets.token_hex(16))
                 sections=read_brief(reply.text,task,partial=reply.partial,
                                     secret=ai.api.key.get_secret_value() if ai.api else '')
+                check(not any(sensitive(text) for text in sections.values()),'Model raporu denetimi geçemedi.')
                 if reply.partial:
                     ws.audit('report-partial',x.run,ai.provider)
                 actual=ws.current()
@@ -448,6 +459,7 @@ def create(root,origin,secret):
                 ws.audit('cache',run,x.provider)
                 return dict(**suggestions[key],cached=True)
             check(not x.cached_only,'Önbellek artık geçerli değil')
+            check(x.consent and x.ai_revision==ai.revision,'Model isteği için güncel ayar ve onay gerekli.')
             check(ai.left!=0,'Dış çağrı kapalı')
             old=sessions.get((run,x.provider)) if x.resume else None
             if x.resume:check(x.provider in ('deepseek','ember') and old,'Uygun oturum yok')

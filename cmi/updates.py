@@ -139,6 +139,13 @@ def unpack(data, plan, dest):
             "Uyumsuz paket",
         )
         for requirement in meta.get_all("Requires-Dist", []):
+            if ";" in requirement:
+                marker = requirement.split(";", 1)[1]
+                if " or " not in marker.lower() and re.fullmatch(
+                    r"\s*(?:.+\band\s+)?extra\s*==\s*['\"][A-Za-z0-9._-]+['\"]\s*",
+                    marker,
+                ):
+                    continue
             match = re.fullmatch(r"([\w.-]+)==([\w.]+)", requirement)
             try:
                 compatible = match and importlib.metadata.version(match[1]) == match[2]

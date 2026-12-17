@@ -9,7 +9,6 @@ import ImportMapper from './ImportMapper.svelte'
 import SegmentHelp from './SegmentHelp.svelte'
 import PeriodControls from './PeriodControls.svelte'
 import coverArt from '../../docs/cmi-cover.png?url'
-import Integrations from './Integrations.svelte'
 import ModelResults from './ModelResults.svelte'
 import Settings from './Settings.svelte'
 import Icon from './Icon.svelte'
@@ -25,7 +24,7 @@ async function changeLanguage(next:string){
  })
 }
 let titles:Record<string,string>
-$: titles={flow:$t("Portfolio flow","Portföy akışı"),matrix:$t("Transition matrix","Geçiş matrisi"),cohort:$t("Cohorts","Kohortlar"),models:$t("Experiments","Deneyler"),aiReport:$t('AI report','AI raporu'),sources:$t("Data sources","Veri kaynakları"),integrations:$t("Integrations","Entegrasyonlar"),report:$t("Executive report","Yönetici raporu"),settings:$t("Parameters","Parametreler"),history:$t("Activity log","İşlem geçmişi"),updates:$t("Updates","Güncellemeler")}
+$: titles={flow:$t("Portfolio flow","Portföy akışı"),matrix:$t("Transition matrix","Geçiş matrisi"),cohort:$t("Cohorts","Kohortlar"),models:$t("Experiments","Deneyler"),aiReport:$t('AI report','AI raporu'),sources:$t("Data sources","Veri kaynakları"),report:$t("Executive report","Yönetici raporu"),settings:$t("Settings","Ayarlar"),history:$t("Activity log","İşlem geçmişi"),updates:$t("Updates","Güncellemeler")}
 const ids='HACD'
 $: states=[$t("Highly active","Yüksek aktif"),$t("Active","Aktif"),$t("Cooling","Soğuyan"),$t("Dormant","Hareketsiz")]
 let actions:Record<string,string>
@@ -110,6 +109,13 @@ function connectionsSaved(result:any){
  peer=''
 }
 function openSource(kind:'sqlite'|'rest'){resetFile();source=kind;go('sources')}
+async function openSettings(section?:string){
+ go('settings')
+ if(section){
+   await tick()
+   document.getElementById(section)?.scrollIntoView({behavior:'auto',block:'start'})
+ }
+}
 async function mcpCounts(){return (await api('/api/mcp',{})).stock}
 function timeChanged(){pick='';reply=null;filter='';first='';offset=1}
 function choose(p:string){pick=pick===p?'':p;filter=''}
@@ -265,7 +271,7 @@ async function ask(text=question){
  const key=thread,info=contextLabel
  const body={run:s.run,text,date:m.t,local_model:localModel,context,codex:engine==='codex',language:$lang,
   conversation:external?(visible.find(t=>t.conversation)?.conversation??crypto.randomUUID().replaceAll('-','')):undefined,
-  openai:engine==='openai',go:engine==='go',api_consent:useApi,ai_revision:s.ai.revision}
+  openai:engine==='openai',go:engine==='go',api_consent:external||localModel,ai_revision:s.ai.revision}
  question=''
  pending={thread:key,text,source:engineName}
  await safe(async()=>{
@@ -335,7 +341,7 @@ function suggest(){
  if(!cached&&!confirm(name+$t(" will receive a chart design request. Check that additional billing is off. Continue?"," için bir grafik türü sorusu gönderilecek. Oturum bağlamı kotadan düşebilir. İşlem geri alınamaz. Ek ücretin kapalı olduğunu kontrol ettiniz mi?")))return
  safe(async()=>{
   try{
-   const r=await api('/api/chart',{provider,topic,resume,cached_only:cached,run:s.run,ai_revision:s.ai.revision})
+   const r=await api('/api/chart',{provider,topic,resume,cached_only:cached,consent:!cached,run:s.run,ai_revision:s.ai.revision})
    reply={message:$t("Suggested chart · ","Önerilen grafik türü · ")+titles[r.view],action:r.view,evidence:name+(r.cached?$t(" · cached"," · önbellekten"):$t(" · new response"," · yeni yanıt"))}
    await logTurn({thread,text:$t("Suggest a chart","Grafik öner"),result:reply})
   }finally{await refresh(true)}
@@ -375,7 +381,7 @@ function heat(i:number,j:number,n:number,den:number){
 {#if error}<div class="alert" role="alert">{error} <button on:click={()=>error=''}>{$t("Close","Kapat")}</button></div>{/if}
 {#if m&&s}
 {#key $lang}
-<AISettings bind:this={connections} state={s} {api} saved={configured}/>
+<AISettings bind:this={connections} state={s} {api} saved={configured} openIntegrations={()=>openSettings('settings-integrations')}/>
 <header inert={chat&&width<=1180}>
  <button class="brand" on:click={()=>go('flow')} aria-label={$t('CMI home','CMI ana sayfa')}>
  <span class="brand-wordmark" aria-hidden="true" style:background-image={'url('+coverArt+')'}></span>
@@ -388,7 +394,7 @@ function heat(i:number,j:number,n:number,den:number){
  <select class="language" aria-label="Language / Dil" value={$lang} disabled={busy} on:change={e=>changeLanguage(e.currentTarget.value)}>
   <option value="en" lang="en">EN</option><option value="tr" lang="tr">TR</option>
  </select>
- <button class="gear" aria-label={$t("AI connection settings","AI bağlantı ayarları")} title={$t("AI settings","AI Ayarları")} disabled={busy} on:click={()=>connections.open()}><Icon name="gear"/></button>
+ <button class="gear" class:chosen={view==='settings'} aria-label={$t("Settings","Ayarlar")} title={$t("Settings","Ayarlar")} disabled={busy} on:click={()=>openSettings()}><Icon name="gear"/></button>
  <button class="primary" bind:this={launcher} aria-expanded={chat} on:click={toggle}><Icon name="ai"/>{$t("Analyst","Analist")}</button>
 </header>
 <div class="layout" class:chat class:resizing={!!dragging} style:--assistant-width={paneDisplay+'px'}>
@@ -397,7 +403,14 @@ function heat(i:number,j:number,n:number,den:number){
  <button class:chosen={view===k} aria-current={view===k?'page':undefined} on:click={()=>go(k)}><Icon name={k==='aiReport'?'ai':k}/>{title}</button>
  {/each}
  <button class="config-link" disabled={busy} on:click={()=>connections.open()}><Icon name="gear"/>{$t("AI settings","AI Ayarları")}</button>
- <div class="sideinfo"><b>{data.quality.currency}</b> · {data.policy.active} {$t("/ 90 days","/ 90 gün")}<br/>{$t("Coverage starts","Kapsam başlangıcı")}<br/>{data.policy.start}<br/>{$t("End (exclusive)","Bitiş (hariç)")}<br/>{data.policy.end}</div>
+ <div class="sideinfo"><b>{data.quality.currency}</b> · {data.policy.active} {$t("/ 90 days","/ 90 gün")}<br/>{$t("Coverage starts","Kapsam başlangıcı")}<br/>{data.policy.start}<br/>{$t("End (exclusive)","Bitiş (hariç)")}<br/>{data.policy.end}
+ {#if s.about}
+  <div class="side-license">
+   <button class="side-link" on:click={()=>openSettings('settings-license')}>v{s.about.version} · {s.about.license}</button>
+   <a href={s.about.repo_url} target="_blank" rel="noopener noreferrer">github.com/{s.about.author}</a>
+  </div>
+ {/if}
+ </div>
 </nav>
 <main inert={chat&&width<=1180}>
 {#if busy}<div class="progress" role="status">{$t("Working…","İşleniyor…")} {#if job}<button on:click={()=>api('/api/stop/'+job,{})}>{$t("Cancel","İptal et")}</button>{/if}</div>{/if}
@@ -515,14 +528,16 @@ function heat(i:number,j:number,n:number,den:number){
 {:else if view==='cohort'}
 <Cohorts {data} cutoff={m.t} start={fromMonth} bind:first bind:offset ask={()=>openAnalysis(true)}/>
 {:else if view==='settings'}
-<Settings policy={data.policy} bind:active bind:percentile bind:top {preview} {busy}
+<Settings state={s} policy={data.policy} bind:active bind:percentile bind:top {preview} {busy}
  canRestore={['demo','uci'].includes(data.source)&&s.run!==data.source}
- restore={()=>openPlan({kind:'switch',target:data.source})}/>
+ restore={()=>openPlan({kind:'switch',target:data.source})}
+ {api} saved={connectionsSaved} {openSource} {download} counts={mcpCounts}
+ openAI={()=>connections.open()} openUpdates={()=>go('updates')} {changeLanguage}/>
 {:else if view==='models'}
 <div class="experiment-bar">
  <div><b>{$t("Experiment settings","Deney ayarları")}</b>
  <p class="fine">{$t("Active for","Aktiflik")} {data.policy.active} {$t("days ·","gün ·")} {data.policy.percentile??75}{$t(" percentile · Risk list",". yüzdelik · Risk listesi")} {$percentLabel(data.policy.top_percent??10)}</p></div>
- <button on:click={()=>go('settings')}><Icon name="settings"/>{$t("Edit parameters","Ayarları düzenle")}</button>
+ <button on:click={()=>openSettings('settings-parameters')}><Icon name="settings"/>{$t("Edit parameters","Ayarları düzenle")}</button>
 </div>
 {#if data.models.test_start}<p class="fine">{$t("Validation starts","Doğrulama başlangıcı")} {date(data.models.validation_start)} {$t("· Final test starts","· Son test başlangıcı")} {date(data.models.test_start)}{$t(". Each experiment has its own test period.",". Her deneyin kendi test ayları vardır.")}</p>{/if}
 {#if !data.models.migration}
@@ -545,7 +560,7 @@ function heat(i:number,j:number,n:number,den:number){
 <AIReport state={s} at={m.t} mode={timeMode} {fromMonth} {api} settings={()=>connections.open()} usage={reportUsage}/>
 {:else if view==='sources'}
 <section><div class="chartHead"><h2>{$t("Import and validate","Veri al ve doğrula")}</h2>
- <button on:click={()=>go('integrations')}>{$t('Manage connections','Bağlantıları yönet')}</button></div>
+ <button on:click={()=>openSettings('settings-integrations')}>{$t('Manage connections','Bağlantıları yönet')}</button></div>
 <p>{$t("The current version is preserved. Only CMI changes. Dates are local and the end date is exclusive.","Mevcut sürüm korunur. Güncelleme yalnız CMI içinde uygulanır. Tarihler yerel, bitiş hariç.")}</p>
 <div class="form"><label>{$t("Source","Kaynak")}<select bind:value={source} disabled={busy} on:change={resetFile}>{#each ['csv','xlsx',...s.connections] as option}<option value={option}>{option.toUpperCase()}</option>{/each}</select></label>
 {#if localImport}<label>{$t('Choose a CSV or Excel file','CSV veya Excel dosyası seçin')}<input type="file" accept=".csv,.xlsx" disabled={busy} on:change={e=>setFile(e.currentTarget.files?.[0])}/></label>{/if}
@@ -571,14 +586,12 @@ function heat(i:number,j:number,n:number,den:number){
 <section><h2>{$t("MCP connection","MCP bağlantısı")}</h2><p>{s.external?$t("Local program configured by the administrator","Yönetici tarafından seçilmiş yerel program"):$t("Separate CMI process","Ayrı süreçte yerel CMI örneği")} {$t("· Aggregate segment counts only.","· Yalnız toplu stok sayıları.")}</p>
 <button on:click={()=>safe(async()=>{peer=(await mcpCounts()).join(' / ')})}>{$t("Fetch counts","Stok getir")}</button>
 {#if peer}<p>H / A / C / D · {peer}</p>{/if}</section>
-{:else if view==='integrations'}
-<Integrations info={s.integrations} {api} saved={connectionsSaved} {openSource} {download} counts={mcpCounts}/>
 {:else if view==='updates'}
 {@const info=s.updates}
 <section>
  <div class="eyebrow">{$t("GitHub Releases · Private repository","GitHub Releases · Özel depo")}</div>
  <h2>Customer Migration Intelligence · v{info.running}</h2>
- <p style="overflow-wrap:anywhere">{info.repo}</p>
+ <p style="overflow-wrap:anywhere"><a class="repo-link" href={'https://github.com/'+info.repo} target="_blank" rel="noopener noreferrer">{info.repo}</a>{#if s.about} · <a class="repo-link" href={s.about.license_url} target="_blank" rel="noopener noreferrer">{s.about.license}</a>{/if}</p>
  <p>{$t("GitHub CLI checks for a stable release only on request. No analysis data is sent.","Yalnızca siz istediğinizde GitHub CLI ile en son kararlı sürüm sorgulanır. Veri ve analitik sonuçlarınız gönderilmez.")}</p>
  {#if info.damaged}
  <p class="warn">{$t("Cannot read the release record. Using the safe base version.","Yerel sürüm kaydı okunamadı. Güvenli başlangıç sürümü kullanılıyor.")}</p>

@@ -182,10 +182,10 @@ try{
  await page.keyboard.press('Escape')
  for(const width of [768,360]){
    await page.setViewportSize({width,height:780})
-   for(const name of ['Parametreler','Deneyler','Kohortlar']){
+   for(const name of ['Ayarlar','Deneyler','Kohortlar']){
      await click(name)
      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' '+width)
-     if(name==='Parametreler')continue
+     if(name==='Ayarlar')continue
      await click('AI Analiz')
      await click('Satır ve sütunları açıkla')
      await chats.first().waitFor()
@@ -195,7 +195,7 @@ try{
    }
  }
  await page.setViewportSize({width:1440,height:900})
- await click('Parametreler')
+ await click('Ayarlar')
  const settings=page.locator('.setting input')
  await settings.nth(0).fill('61')
  assert(await page.getByRole('button',{name:'Değişiklikleri önizle'}).isDisabled())
@@ -210,7 +210,7 @@ try{
  await click('Değişiklikleri önizle')
  await done()
  assert.match(await page.locator('.experiment-bar').innerText(),/40 gün.*80.*%15/)
- await click('Parametreler')
+ await click('Ayarlar')
  await click('Varsayılana dön')
  await click('İlk sürüme dönüşü önizle')
  await done()

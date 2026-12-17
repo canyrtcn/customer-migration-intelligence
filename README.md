@@ -1,12 +1,20 @@
 # Customer Migration Intelligence
 
+![Version 1.6.0](https://img.shields.io/badge/Version-1.6.0-1b7a5e?style=flat-square&labelColor=183032)
+![Python 3.13](https://img.shields.io/badge/Python-3.13-1b7a5e?style=flat-square&labelColor=183032)
+[![License Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-5c7080?style=flat-square&labelColor=183032)](LICENSE)
+![Windows PowerShell Local](https://img.shields.io/badge/Windows-PowerShell%20%C2%B7%20Local-5c7080?style=flat-square&labelColor=183032)
+
+> [!WARNING]
+> **Experimental software under active development.** Segment counts, transitions, cohort rates, 60-day inactivity forecasts, and AI commentary can be incomplete or wrong. Independently verify source transaction records, coverage dates, thresholds, and calculations before any commercial, retention, or customer-policy decision. Never rely on a forecast or AI response alone.
+
 ![Customer Migration Intelligence cover with blue segment transition bands](docs/cmi-cover.png)
 
 **How many inactive customers returned last month? How many others stopped buying?**
 
 Customer Migration Intelligence (CMI) turns transaction histories into monthly customer segments. Follow movement between segments, compare repeat purchases across cohorts, and test 60-day inactivity forecasts against later purchases. Each dashboard connects the headline number to the customer counts behind it.
 
-[Install with an agent](#install-with-an-agent) · [Türkçe kurulum](#install-with-an-agent) · [Manual setup](#manual-setup) · [AI report](#ai-report) · [Explore the demo](#explore-the-demo) · [Model evaluation](#model-evaluation) · [Bring your own data](#bring-your-own-data)
+[Install with an agent](#install-with-an-agent) · [Türkçe kurulum](#install-with-an-agent) · [Manual setup](#manual-setup) · [AI report](#ai-report) · [Explore the demo](#explore-the-demo) · [Model evaluation](#model-evaluation) · [Bring your own data](#bring-your-own-data) · [Architecture & harness](#architecture-and-safety-harness) · [License](#license)
 
 ## What a net change of 188 hides
 
@@ -160,10 +168,10 @@ e4,u1,i3,2024-05-04,purchase,140,TRY,
 - **Identity** · Map a unique event ID when your source provides one. Guided import can generate per-row IDs when no source ID is available. Exact duplicate handling requires a source event ID. Line items on a purchase invoice must share a customer and timestamp. Missing customer IDs are excluded. Conflicting event IDs stop the import.
 - **Money** · Use one currency per dataset (GBP, TRY, EUR, or USD). Purchases are positive, refunds negative. Map the type column if the file contains pending, declined or closure events. Those events are excluded from purchase activity. If no type column is mapped, CMI uses the amount sign to distinguish purchases and refunds.
 - **Time** · Use local ISO timestamps without timezone offsets. `available` records when the event became known. Leave it empty to use `at`. Declare gaps in coverage.
-- **SQLite** · In **Integrations**, enter the path to a database with a `cmi_events` table or view exposing the eight event columns. CMI opens it read-only. `CMI_SQLITE` also works for operator setup.
-- **REST** · In **Integrations**, enter an HTTPS or loopback HTTP endpoint and an optional bearer token. Operators can also use `CMI_REST` and `CMI_REST_TOKEN`. A single page returns `{"events":[...],"next":null}`. Paginated results need a stable `snapshot` and use `cursor` for subsequent pages. The limits are 50 pages, 12 MB total, and 100,000 events.
+- **SQLite** · In **Settings → Integrations**, enter the path to a database with a `cmi_events` table or view exposing the eight event columns. CMI opens it read-only (`mode=ro`, `query_only=on`). `CMI_SQLITE` also works for operator setup.
+- **FastAPI / REST** · In **Settings → Integrations**, enter an HTTPS or loopback HTTP (`127.0.0.1` / `::1`) GET endpoint. Choose **FastAPI / JSON array** for a plain JSON list `[...]` or a nested list under an optional **JSON list path** (such as `items` or `data.events`; `available` is optional and extra keys are ignored), or **Paginated CMI stream** for `{"events":[...],"next":null}` with a stable `snapshot` and `cursor` across pages. Authenticate with an optional **Bearer** token or an **`X-API-Key`** header. Operators can also configure `CMI_REST`, `CMI_REST_TOKEN`, `CMI_REST_FORMAT`, `CMI_REST_ROWS_PATH`, and `CMI_REST_AUTH`. Limits are 50 pages, 12 MB total, and 100,000 events.
 
-Use **Check connection** to validate the SQLite schema or the first REST page. Save the connection for the current session, then review and approve its import under **Data sources**.
+Use **Check connection** to validate the SQLite schema, FastAPI JSON array, or first REST page. Save the connection for this session, then review and approve its import under **Data sources**.
 
 See [input validation](cmi/ingest.py) and the [source connectors](cmi/connectors.py).
 
@@ -184,12 +192,23 @@ Open **AI settings** to choose the response source and chart model. The app star
 - **Remember keys** · Select **Remember this key on this computer** in AI settings. On Windows, the current Windows account protects the stored Go or OpenAI profile with DPAPI. On macOS and Linux, the optional `secure-store` extra uses the system Keychain or Secret Service when available. With secure storage unavailable, the key stays in memory. Use **Forget saved key** to remove it. [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) · [System keyring support](https://keyring.readthedocs.io/en/latest/)
 - **Analysis** · Python and DuckDB compute the metrics. The assistant maps requests to a bounded set of operations. A change requires an explicit, single-use approval tied to the current data version.
 - **Request limits** · An optional session cap applies to chat and chart generation together. An explicit `CMI_LIVE_REQUESTS` sets the operator ceiling. Zero disables external generation. With both limits unset the selected provider's own quotas apply. A failed request or exhausted limit leaves the chosen provider in place.
-- **MCP** · Choose a bundled demo, an operator-approved local stdio server, or a Streamable HTTP endpoint in **Integrations**. CMI checks and pins the named read-only tool schema before fetching the four aggregate segment counts in `structuredContent.stock`. HTTP supports an optional bearer token. `cmi-mcp demo` and `cmi-mcp uci` expose read-only `snapshot`, `migration` and `evaluation` tools over stdio. [MCP transport specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+- **MCP** · Choose a bundled demo, an operator-approved local stdio server, or a Streamable HTTP endpoint in **Settings → Integrations**. CMI checks and pins the named read-only tool schema before fetching the four aggregate segment counts in `structuredContent.stock`. HTTP supports an optional bearer token. `cmi-mcp demo` and `cmi-mcp uci` expose read-only `snapshot`, `migration` and `evaluation` tools over stdio. [MCP transport specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 - **BI** · The ZIP contains eight CSV tables covering segment definitions, counts, transitions, flows, cohorts, forecasts, actuals, and evaluation. `manifest.json` records the run, policy, row counts, and SHA-256 digests. Import the CSVs into Power BI or another BI tool.
 
 The application serves a single user on loopback. The start commands above use `.local` unless `CMI_HOME` is set. Approved imports and SQLite history persist there without application-level encryption. Use de-identified data and protect the workspace.
 
 **Updates** · The **Updates** screen checks [private GitHub releases](https://github.com/canyrtcn/customer-migration-intelligence/releases) through an authenticated GitHub CLI. After your approval, the updater verifies the package and activates it on restart. You can switch back to the previous application version.
+
+## Architecture and safety harness
+
+CMI runs as a single-user loopback application with strict separation between read-only data ingestion, deterministic local analytics, explicit user approvals, and optional AI commentary.
+
+![Customer Migration Intelligence local execution, data integration and AI safety harness](docs/cmi-harness.png)
+
+- **Same-origin loopback guard** · Each launch mints a single-use `/unlock` secret and binds an `HttpOnly; SameSite=Strict` session cookie. State-changing routes enforce `Host`, `Origin`, `x-cmi: 1`, strict CSP, and payload caps.
+- **Plan → Preview → Confirm** · Imports, parameter edits, version switches, and saved views stage a 10-minute single-use plan with a SHA-256 fingerprint before mutating the versioned SQLite workspace.
+- **Fail-closed AI & credential hygiene** · Every model call (chat, chart suggestion, AI report) requires explicit per-request consent and a matching settings revision. Active AI keys, REST/MCP tokens, and local file paths are blocked from prompts, surfaced errors, and generated commentary. Ungrounded numbers are filtered out before display.
+- **Continuous verification** · The test suite covers core accounting, temporal holdouts, FastAPI/REST/SQLite/MCP contracts, repository secret and personal-path hygiene (`tests/test_repo_hygiene.py`), isolated wheel smoke tests (`tests/installed.py`), and headless Chrome end-to-end checks.
 
 ## Engineering and reproducibility
 
@@ -198,8 +217,8 @@ The application serves a single user on loopback. The start commands above use `
 | Data quality and customer history | [DuckDB and Python](cmi/analytics.py) |
 | Forecast evaluation | [NumPy and scikit-learn](cmi/models.py) |
 | Versioned operations and audit history | [FastAPI](cmi/server.py) and [SQLite](cmi/workspace.py) |
-| Interactive dashboards | [Svelte, TypeScript, and Apache ECharts](web/src) |
-| Agent and BI interfaces | [Assistant](cmi/assistant.py), [MCP](cmi/mcp.py), and [exports](cmi/export.py) |
+| Interactive dashboards and Settings hub | [Svelte, TypeScript, and Apache ECharts](web/src) |
+| External connectors, AI harness, and BI | [Connectors](cmi/connectors.py), [Integrations](cmi/integrations.py), [Assistant](cmi/assistant.py), [MCP](cmi/mcp.py), and [exports](cmi/export.py) |
 
 Run `python -m unittest discover -s tests` with the project environment active. For changes to the web interface, use Node.js 24 and run `npm ci`, `npm run check`, and `npm run build` inside `web/`. See the [verification workflow](.github/workflows/verify.yml) for installed-package and browser checks.
 
@@ -211,5 +230,9 @@ The repository contains [aggregate results](cmi/data/uci.json). To rebuild them,
 The importer verifies the archive hash and accounts for 22,523 overlapping rows across two sheets. Generated artifacts stay under `.local/`. Recalculating UCI experiments requires the matching `orders.parquet` in the workspace. Viewing the bundled results requires no raw files.
 
 </details>
+
+## License
+
+Copyright 2026 [@canyrtcn](https://github.com/canyrtcn). Licensed under the [Apache License, Version 2.0](LICENSE) (`Apache-2.0`).
 
 **Data credit** · Daqing Chen, [Online Retail II](https://doi.org/10.24432/C5CG6D), UCI Machine Learning Repository, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). CMI filters the source records and distributes derived aggregates, cohorts, and evaluation metrics. [Third-party notices](cmi/THIRD_PARTY.txt).

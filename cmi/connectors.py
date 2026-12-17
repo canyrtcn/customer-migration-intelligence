@@ -27,9 +27,14 @@ def endpoint(url):
     check(local and parts.scheme=='http' or parts.scheme=='https','HTTPS veya loopback HTTP adresi kullanın.')
     return url
 
-def remote(url,token='',transport=None, *, probe=False):
+def remote(url,token='',transport=None, *, probe=False, rest_format='paginated', rows_path='', auth='bearer'):
     endpoint(url)
+    check(rest_format in ('paginated','array') and auth in ('bearer','api_key'),'REST şema')
+    headers={}
+    if token:
+        headers={'X-API-Key':token} if auth=='api_key' else {'Authorization':'Bearer '+token}
     rows=[]
+    fields=set(FIELDS)
     cursor=None
     seen=set()
     total=0
@@ -37,8 +42,7 @@ def remote(url,token='',transport=None, *, probe=False):
     deadline=time.monotonic()+(10 if probe else 60)
     with httpx.Client(timeout=5,follow_redirects=False,trust_env=False,transport=transport) as client:
         for _ in range(50):
-            with client.stream('GET',url,params={'cursor':cursor} if cursor else {},
-                               headers={'Authorization':'Bearer '+token} if token else {}) as r:
+            with client.stream('GET',url,params={'cursor':cursor} if cursor else {},headers=headers) as r:
                 check(r.status_code==200,'REST '+str(r.status_code))
                 check(r.headers.get('content-type','').startswith('application/json'),'REST türü')
                 buf=bytearray()
@@ -48,14 +52,26 @@ def remote(url,token='',transport=None, *, probe=False):
                     check(total<=12000000,'REST boyutu')
                     buf.extend(chunk)
                 page=json.loads(buf)
-            if cursor is not None or page['next'] is not None:
-                stamp=page.get('snapshot')
-                check(isinstance(stamp,str) and 0<len(stamp)<=128 and snapshot in (None,stamp),'Tutarsız kesit')
-                snapshot=stamp
-            for row in page['events']:
-                check(set(row)==set(FIELDS) and len(rows)<100000,'REST şema')
-                rows.append([row[k] for k in FIELDS])
-            cursor=page['next']
+            if rest_format=='array':
+                events=page
+                for key in rows_path.split('.') if rows_path else ():
+                    check(isinstance(events,dict) and key in events,'JSON liste yolu bulunamadı.')
+                    events=events[key]
+                cursor=None
+            else:
+                check(isinstance(page,dict) and 'next' in page,'REST şema')
+                events=page.get('events')
+                if cursor is not None or page['next'] is not None:
+                    stamp=page.get('snapshot')
+                    check(isinstance(stamp,str) and 0<len(stamp)<=128 and snapshot in (None,stamp),'Tutarsız kesit')
+                    snapshot=stamp
+                cursor=page['next']
+            check(isinstance(events,list),'Yanıt bir JSON olay listesi içermiyor.')
+            for row in events:
+                check(isinstance(row,dict) and len(rows)<100000,'REST şema')
+                expected=(fields-{'available'}).issubset(row) if rest_format=='array' else set(row)==fields
+                check(expected and all(not isinstance(row.get(key),(dict,list,bool)) for key in FIELDS),'REST şema')
+                rows.append([row.get(key) for key in FIELDS])
             if probe:
                 check(cursor is None or isinstance(cursor,str) and 0<len(cursor)<512,'REST şema')
                 return canonical(rows, require_purchase=False)
