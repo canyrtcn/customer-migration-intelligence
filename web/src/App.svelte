@@ -4,6 +4,9 @@ import Flow from './Flow.svelte'
 import Cohorts from './Cohorts.svelte'
 import Help from './Help.svelte'
 import AISettings from './AISettings.svelte'
+import AIReport from './AIReport.svelte'
+import ImportMapper from './ImportMapper.svelte'
+import SegmentHelp from './SegmentHelp.svelte'
 import Integrations from './Integrations.svelte'
 import ModelResults from './ModelResults.svelte'
 import Settings from './Settings.svelte'
@@ -20,13 +23,18 @@ async function changeLanguage(next:string){
  })
 }
 let titles:Record<string,string>
-$: titles={flow:$t("Portfolio flow","Portföy akışı"),matrix:$t("Transition matrix","Geçiş matrisi"),cohort:$t("Cohorts","Kohortlar"),models:$t("Experiments","Deneyler"),sources:$t("Data sources","Veri kaynakları"),integrations:$t("Integrations","Entegrasyonlar"),report:$t("Executive report","Yönetici raporu"),settings:$t("Parameters","Parametreler"),history:$t("Activity log","İşlem geçmişi"),updates:$t("Updates","Güncellemeler")}
+$: titles={flow:$t("Portfolio flow","Portföy akışı"),matrix:$t("Transition matrix","Geçiş matrisi"),cohort:$t("Cohorts","Kohortlar"),models:$t("Experiments","Deneyler"),aiReport:$t('AI report','AI raporu'),sources:$t("Data sources","Veri kaynakları"),integrations:$t("Integrations","Entegrasyonlar"),report:$t("Executive report","Yönetici raporu"),settings:$t("Parameters","Parametreler"),history:$t("Activity log","İşlem geçmişi"),updates:$t("Updates","Güncellemeler")}
 const ids='HACD'
 $: states=[$t("Highly active","Yüksek aktif"),$t("Active","Aktif"),$t("Cooling","Soğuyan"),$t("Dormant","Hareketsiz")]
 let actions:Record<string,string>
 $: actions={import:$t("Create data version","Veri sürümü oluştur"),switch:$t("Switch version","Sürüm değiştir"),view:$t("Save view","Görünümü kaydet"),analyze:$t("Run analysis","Analizi çalıştır")}
 let s:any,idx=0,view='flow',pick='',percent=true,chat=false,question='',reply:any,plan:any,error='',job='',busy=false,notice='',filter='',sort=false
-let active=45,source='csv',files:FileList,start='',end='',g1='',g2='',peer='',topic='migration',resume=false
+let active=45,source='csv',start='',end='',g1='',g2='',peer='',topic='migration',resume=false
+let importFile:File|undefined,inspection:any=null,mapping:Record<string,number>={}
+let currency:'TRY'|'USD'|'EUR'|'GBP'|null=null,decimals:'dot'|'comma'='dot'
+$: localImport=['csv','xlsx'].includes(source)
+$: importReady=!localImport||(inspection&&['customer','invoice','at','amount'].every(k=>mapping[k]!=null)
+ &&(mapping.currency!=null||currency!=null)&&new Set(Object.values(mapping)).size===Object.keys(mapping).length)
 let chart=true,details=true,explanation=true,dedup=false,dmy=false,delimiter=','
 let panel:HTMLDialogElement,input:HTMLInputElement,launcher:HTMLButtonElement
 let qualityLabels:Record<string,string>
@@ -53,9 +61,9 @@ function spark(arr:any[],i:number){
  const values=arr.map(x=>x.stock?.[i]??null),max=Math.max(...values,1)
  return values.map((v,k)=>v===null?'':((k&&values[k-1]!=null?'L':'M')+(k*110/Math.max(1,values.length-1))+','+(31-v*29/max))).join(' ')
 }
-async function api(path:string,body?:any,raw=false){
- const opt:RequestInit=body===undefined?{}:{method:'POST',headers:{'x-cmi':'1','Content-Type':raw?'application/octet-stream':'application/json'},body:raw?body:JSON.stringify(body)}
- if(path==='/api/ask'||path==='/api/chart')opt.signal=AbortSignal.timeout(75000)
+async function api(path:string,body?:any,raw=false,headers:Record<string,string>={}){
+ const opt:RequestInit=body===undefined?{}:{method:'POST',headers:{'x-cmi':'1','Content-Type':raw?'application/octet-stream':'application/json',...headers},body:raw?body:JSON.stringify(body)}
+ if(path==='/api/ask'||path==='/api/chart'||path==='/api/report/generate')opt.signal=AbortSignal.timeout(75000)
  else if(path.startsWith('/api/ai/')||path.startsWith('/api/models/'))opt.signal=AbortSignal.timeout(22000)
  else if(path.startsWith('/api/integrations/')||path==='/api/mcp')opt.signal=AbortSignal.timeout(32000)
  let r:Response
@@ -63,7 +71,7 @@ async function api(path:string,body?:any,raw=false){
    throw new Error(e.name==='TimeoutError'?$t("Request timed out. No automatic retry.","Yanıt zaman aşımına uğradı. İstek tekrarlanmadı."):$t("Cannot reach CMI. Check that the launcher is running.","CMI sunucusuna erişilemiyor. Başlatıcı penceresinin açık olduğunu kontrol edin."))
  }
  if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error(typeof e.detail==='string'?serverText(e.detail,$lang):r.status===401?$t("Open a fresh launch link.","Yeni başlatma bağlantısı gerekli."):$t("Check parameters and permissions.","Parametreleri veya erişimi kontrol edin."))}
- return r.status===204?null:path.includes('/export/')?r.blob():r.json()
+ return r.status===204?null:(path.includes('/export/')||path==='/api/report/export')?r.blob():r.json()
 }
 async function safe(fn:()=>Promise<any>){
  if(busy)return
@@ -95,17 +103,42 @@ function connectionsSaved(result:any){
  if(!['csv','xlsx',...s.connections].includes(source))source='csv'
  peer=''
 }
-function openSource(kind:'sqlite'|'rest'){source=kind;go('sources')}
+function openSource(kind:'sqlite'|'rest'){resetFile();source=kind;go('sources')}
 async function mcpCounts(){return (await api('/api/mcp',{})).stock}
 function choose(p:string){pick=pick===p?'':p;filter=''}
 function openPlan(body:any){return safe(async()=>{plan=await api('/api/plan',body);panel.showModal()})}
+function resetFile(){importFile=undefined;inspection=null;mapping={};currency=null;decimals='dot'}
+function setFile(file?:File){
+ resetFile()
+ if(!file)return
+ importFile=file
+ source=/\.xlsx$/i.test(file.name)?'xlsx':'csv'
+ inspectFile()
+}
+function inspectFile(sheet=0,detect=true){
+ const file=importFile
+ if(!file)return
+ safe(async()=>{
+   inspection=null
+   if(file.size>12_000_000)throw new Error($t('Choose a file smaller than 12 MB.','12 MB’den küçük bir dosya seçin.'))
+   const result=await api('/api/import/columns?source='+source+'&sheet='+sheet+'&detect='+detect+'&delimiter='+encodeURIComponent(delimiter),file,true)
+   if(file!==importFile)return
+   inspection=result
+   mapping=result.columns
+   delimiter=result.delimiter
+   if(mapping.event_id==null)dedup=false
+ })
+}
+function reportUsage(result:any){s={...s,live:result.live,ai:{...s.ai,used:result.used}}}
 function stage(){
  safe(async()=>{
  if(!start||!end)throw new Error($t("Enter coverage dates.","Kapsam tarihlerini belirtin."))
  const local=['csv','xlsx'].includes(source)
- if(local&&!files?.length)throw new Error($t("Choose a file.","Dosya seçin."))
+ if(local&&(!importFile||!importReady))throw new Error($t('Match the required columns and check currency before importing.','İçe aktarmadan önce zorunlu sütunları ve para birimini eşleştirin.'))
  if(!local&&!confirm($t("Connect to the configured source in read-only mode?","Yapılandırılmış kaynağa salt okunur bağlantı kurulacak. Devam edilsin mi?")))return
- plan=await api('/api/stage?source='+source+'&start='+start+'&end='+end+'&dmy='+(local&&dmy)+'&dedup='+(local&&dedup)+'&delimiter='+encodeURIComponent(source==='csv'?delimiter:',')+(g1?'&gap_start='+g1+'&gap_end='+g2:''),local?files[0]:'',true)
+ const options:Record<string,string>={}
+ if(local)options['x-cmi-mapping']=JSON.stringify({columns:mapping,sheet:inspection.sheet,digest:inspection.digest,currency,decimals})
+ plan=await api('/api/stage?source='+source+'&start='+start+'&end='+end+'&dmy='+(local&&dmy)+'&dedup='+(local&&dedup)+'&delimiter='+encodeURIComponent(source==='csv'?delimiter:',')+(g1?'&gap_start='+g1+'&gap_end='+g2:''),local?importFile:'',true,options)
  panel.showModal()
  })
 }
@@ -148,6 +181,28 @@ function configured(delta:any){
  openAnalysis()
 }
 let width=1440
+let paneWidth=356
+let dragging:{id:number,x:number,w:number}|null=null
+$: paneMax=Math.max(320,Math.min(760,width>1180?width-760:width-56))
+$: paneMin=Math.min(320,width)
+$: paneDisplay=width<520?width:Math.max(paneMin,Math.min(paneMax,paneWidth))
+function resizeStart(e:PointerEvent){
+ if(e.button!==0||width<520)return
+ const target=e.currentTarget as HTMLElement
+ target.setPointerCapture(e.pointerId)
+ dragging={id:e.pointerId,x:e.clientX,w:paneDisplay}
+ e.preventDefault()
+}
+function resizeMove(e:PointerEvent){
+ if(dragging?.id===e.pointerId)paneWidth=Math.max(paneMin,Math.min(paneMax,dragging.w+dragging.x-e.clientX))
+}
+function resizeEnd(){dragging=null}
+function resizeKey(e:KeyboardEvent){
+ const next=e.key==='ArrowLeft'?paneDisplay+24:e.key==='ArrowRight'?paneDisplay-24:e.key==='Home'?paneMin:e.key==='End'?paneMax:null
+ if(next===null)return
+ paneWidth=Math.max(paneMin,Math.min(paneMax,next))
+ e.preventDefault()
+}
 $: available=['flow','matrix','cohort','models','sources','report'].includes(view)
 $: context=available?{view,selected:['flow','matrix','report'].includes(view)?pick:'',
  first:view==='cohort'?first:'',offset:view==='cohort'?offset:1,
@@ -327,10 +382,10 @@ function heat(i:number,j:number,n:number,den:number){
  <button class="gear" aria-label={$t("AI connection settings","AI bağlantı ayarları")} title={$t("AI settings","AI Ayarları")} disabled={busy} on:click={()=>connections.open()}><Icon name="gear"/></button>
  <button class="primary" bind:this={launcher} aria-expanded={chat} on:click={toggle}><Icon name="ai"/>{$t("Analyst","Analist")}</button>
 </header>
-<div class="layout" class:chat>
+<div class="layout" class:chat class:resizing={!!dragging} style:--assistant-width={paneDisplay+'px'}>
 <nav inert={chat&&width<=1180}>
  {#each Object.entries(titles) as [k,title]}
- <button class:chosen={view===k} aria-current={view===k?'page':undefined} on:click={()=>go(k)}><Icon name={k}/>{title}</button>
+ <button class:chosen={view===k} aria-current={view===k?'page':undefined} on:click={()=>go(k)}><Icon name={k==='aiReport'?'ai':k}/>{title}</button>
  {/each}
  <button class="config-link" disabled={busy} on:click={()=>connections.open()}><Icon name="gear"/>{$t("AI settings","AI Ayarları")}</button>
  <div class="sideinfo"><b>{data.quality.currency}</b> · {data.policy.active} {$t("/ 90 days","/ 90 gün")}<br/>{$t("Coverage starts","Kapsam başlangıcı")}<br/>{data.policy.start}<br/>{$t("End (exclusive)","Bitiş (hariç)")}<br/>{data.policy.end}</div>
@@ -346,7 +401,7 @@ function heat(i:number,j:number,n:number,den:number){
  <select aria-label={$t("Snapshot date","Kesit tarihi")} bind:value={idx} on:change={()=>{pick='';reply=null}}>
  {#each months as o,i}<option value={i}>{date(o.t)}</option>{/each}
  </select>
- <button aria-label={$t("Save view","Görünümü kaydet")} title={$t("Save","Kaydet")} on:click={()=>save()}><Icon name="save"/></button>
+ {#if view!=='aiReport'}<button aria-label={$t("Save view","Görünümü kaydet")} title={$t("Save","Kaydet")} on:click={()=>save()}><Icon name="save"/></button>{/if}
  {/if}
  <button disabled={busy} class="bi" aria-label="BI" on:click={download} title={$t("Download BI package","BI paketini indir")}><Icon name="download"/><span>BI</span></button>
  </div>
@@ -364,14 +419,7 @@ function heat(i:number,j:number,n:number,den:number){
  <div class="numbers">
  {#each states as name,i}
  <div><div class="cap"><b>{ids[i]}</b>{name}
- <Help title={name} meaning={[$t("Recent buyers who meet both the invoice count and net spend thresholds.","Yakın zamanda alışveriş yapan ve belge ile tutar koşullarını birlikte karşılayan kişiler."),$t("Recent buyers who fall below at least one highly active threshold.","Yakın zamanda alışveriş yapan ancak yüksek aktif koşullarından en az birini karşılamayan kişiler."),$t("Customers beyond the active window who still made a purchase in the past 90 days.","Yakın dönemde alışverişe ara veren, son 90 günde hâlâ alışverişi bulunan kişiler."),$t("Previous buyers with no purchase in the past 90 days. They could still return.","Daha önce alışveriş yapmış, son 90 günde yeni alışverişi görülmeyen kişiler. Müşterinin ayrıldığı kesin değildir.")][i]}
- formula={[
-    data.policy.f?$t(`Last purchase within ${data.policy.active} days, at least ${data.policy.f} invoices and at least ${num(data.policy.m/100)} ${data.quality.currency} net in 90 days.`,`Son alışveriş en fazla ${data.policy.active} gün önce. Son 90 günde en az ${data.policy.f} satış belgesi ve iadelerden sonra en az ${num(data.policy.m/100)} ${data.quality.currency} net harcama.`):$t('No threshold available yet.','Henüz eşik hesaplanamadı.'),
-    $t(`Last purchase within ${data.policy.active} days, below the invoice or net spend threshold for highly active customers.`,`Son alışveriş en fazla ${data.policy.active} gün önce. Belge sayısı veya net harcama yüksek aktif eşiğinin altında.`),
-    $t(`Last purchase was ${data.policy.active+1} to 90 days ago. On day 91 the customer becomes dormant without a new purchase.`,`Son alışveriş ${data.policy.active+1} ile 90 gün önce. Yeni bir alışveriş olmazsa kişi 91. gün hareketsiz gruba geçer.`),
-    $t('Snapshot date − last purchase date > 90 days. A refund does not reset the count.','Kesit tarihi − son alışveriş tarihi > 90 gün. İade bu süreyi sıfırlamaz.')
- ][i]}
- example={prev?.stock?$t('This month − last month = net change. ','Bu ay − geçen ay = net değişim. ')+num(m.stock[i])+' − '+num(prev.stock[i])+' = '+signed(m.kpi.delta[i])+$t(' customers.',' kişi.'):$t('No previous comparable month.','İlk karşılaştırılabilir ay henüz yok.')}/>
+ <SegmentHelp index={i} {name} policy={data.policy} currency={data.quality.currency}/>
  </div><strong>{num(m.stock[i])}</strong>
  <div class="delta">{prev?.stock?signed(m.kpi.delta[i])+$t(" customers"," kişi"):$t("First snapshot","İlk kesit")}</div>
  <svg viewBox="0 0 110 32" aria-hidden="true"><path d={spark(months.slice(0,idx+1),i)} fill="none" stroke="#002FA7" stroke-width="2"/></svg>
@@ -480,19 +528,29 @@ function heat(i:number,j:number,n:number,den:number){
 {/if}
 {/each}
 {/key}
+{:else if view==='aiReport'}
+<AIReport state={s} at={m.t} {api} settings={()=>connections.open()} usage={reportUsage}/>
 {:else if view==='sources'}
 <section><div class="chartHead"><h2>{$t("Import and validate","Veri al ve doğrula")}</h2>
  <button on:click={()=>go('integrations')}>{$t('Manage connections','Bağlantıları yönet')}</button></div>
 <p>{$t("The current version is preserved. Only CMI changes. Dates are local and the end date is exclusive.","Mevcut sürüm korunur. Güncelleme yalnız CMI içinde uygulanır. Tarihler yerel, bitiş hariç.")}</p>
-<div class="form"><label>{$t("Source","Kaynak")}<select bind:value={source}>{#each ['csv','xlsx',...s.connections] as option}<option value={option}>{option.toUpperCase()}</option>{/each}</select></label>
-{#if ['csv','xlsx'].includes(source)}<label>{$t("File · up to 12 MB","Dosya · en fazla 12 MB")}<input type="file" accept={'.'+source} bind:files={files}/></label>{/if}
-{#if source==='csv'}<label>{$t("CSV delimiter","CSV ayırıcı")}<select bind:value={delimiter}><option value=",">{$t("Comma","Virgül")}</option><option value=";">{$t("Semicolon","Noktalı virgül")}</option></select></label>{/if}
-{#if ['csv','xlsx'].includes(source)}<label>{$t("Date conversion","Tarih dönüşümü")}<select bind:value={dmy}><option value={false}>ISO · YYYY-MM-DD</option><option value={true}>{$t("DD.MM.YYYY → ISO","GG.AA.YYYY → ISO")}</option></select></label>
-<label>{$t("Duplicate events","Tekrarlanan olaylar")}<select bind:value={dedup}><option value={false}>{$t("Reject upload","Yüklemeyi reddet")}</option><option value={true}>{$t("Isolate exact duplicates only","Yalnız özdeş tekrarları ayır")}</option></select></label>{/if}
+<div class="form"><label>{$t("Source","Kaynak")}<select bind:value={source} disabled={busy} on:change={resetFile}>{#each ['csv','xlsx',...s.connections] as option}<option value={option}>{option.toUpperCase()}</option>{/each}</select></label>
+{#if localImport}<label>{$t('Choose a CSV or Excel file','CSV veya Excel dosyası seçin')}<input type="file" accept=".csv,.xlsx" disabled={busy} on:change={e=>setFile(e.currentTarget.files?.[0])}/></label>{/if}
 <label>{$t("Start","Başlangıç")}<input type="date" bind:value={start}/></label><label>{$t("End","Bitiş")}<input type="date" bind:value={end}/></label>
 <label>{$t("Gap start (optional)","Varsa veri boşluğu başlangıcı")}<input type="date" bind:value={g1}/></label><label>{$t("Gap end","Boşluk bitişi")}<input type="date" bind:value={g2}/></label></div>
-<details><summary>{$t("File schema and cleaning rules","Dosya şeması ve temizlik kuralları")}</summary><p>event_id, customer, invoice, at, kind, amount, currency, available</p><p>{$t("Use YYYY-MM-DD dates, positive purchase amounts and negative refunds. pending, declined and card_closed do not count as activity. A blank available field uses the event date. Use one currency. Conflicting duplicate keys are rejected. Verify historical coverage.","Tarih YYYY-MM-DD. purchase pozitif, refund negatif. pending, declined ve card_closed faaliyet sayılmaz. available boşsa olay zamanı kullanılır. Tek para birimi. Aynı anahtarda farklı değerler reddedilir. Geriye dönük kapsamı doğrulayın.")}</p></details>
-<button class="primary" disabled={busy} on:click={stage}>{$t("Review quality","Kaliteyi incele")}</button>
+{#if localImport&&inspection}
+ <ImportMapper info={inspection} bind:columns={mapping} bind:currency bind:decimals {busy} selectSheet={sheet=>inspectFile(sheet,false)}/>
+ <details><summary>{$t('File and date options','Dosya ve tarih seçenekleri')}</summary>
+  <div class="form">
+   {#if source==='csv'}<label>{$t('CSV delimiter','CSV ayırıcı')}<select bind:value={delimiter} disabled={busy} on:change={()=>inspectFile(0,false)}><option value=",">{$t('Comma','Virgül')}</option><option value=";">{$t('Semicolon','Noktalı virgül')}</option></select></label>{/if}
+   <label>{$t('Transaction date format','İşlem tarihi biçimi')}<select bind:value={dmy}><option value={false}>ISO · YYYY-MM-DD</option><option value={true}>DD.MM.YYYY</option></select></label>
+   {#if mapping.event_id!=null}<label><input type="checkbox" bind:checked={dedup}/>{$t('Set aside exact duplicate events','Özdeş olay tekrarlarını ayır')}</label>{/if}
+  </div>
+ </details>
+{:else if localImport}
+ <p class="fine">{$t('Select your file to review the suggested column matches.','Önerilen sütun eşleşmelerini görmek için dosyayı seçin.')}</p>
+{/if}
+<button class="primary" disabled={busy||!importReady} on:click={stage}>{$t("Review quality","Kaliteyi incele")}</button>
 </section>
 <h2>{$t("Quality checks for current data","Etkin verinin kalite kaydı")}<Help title={$t("Data quality","Veri kalitesi")} meaning={$t("Excluded records do not enter the analysis. An invoice can contain multiple rows for the same customer.","Ayrılan kayıtlar analize girmez. Bir müşterinin aynı belgede birden çok satırı olabilir.")} formula={$t("Rows read = rows accepted + rows set aside","Satır sayısı = kabul edilen + ayrılan satırlar")} example={$t("An invoice with three items counts as three rows and one invoice.","Bir faturada üç kalem varsa üç satır ama yalnız bir satış belgesi sayılır.")}/></h2>
 <p>{data.source==='uci'?$t("UCI events are assumed known when they occurred. ","UCI verisinde kayıtların olay anında bilindiği varsayıldı. "):''}{data.policy.late} {$t("late records ·","geç kayıt ·")} {data.policy.gaps.length} {$t("known gaps. Missing identifiers are isolated.","bilinen boşluk. Eksik kimlikler ayrı tutuldu.")}</p>
@@ -543,7 +601,15 @@ function heat(i:number,j:number,n:number,den:number){
 {/if}
 </main>
 {#if chat}
-<aside aria-label={$t("AI analysis chat","AI analiz sohbeti")}>
+<aside id="assistant-panel" aria-label={$t("AI analysis chat","AI analiz sohbeti")}>
+{#if width>=520}
+ <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions (Focusable window splitter with keyboard resizing.) -->
+ <div class="chat-resize" role="separator" tabindex="0" aria-controls="assistant-panel"
+  aria-label={$t('Resize AI chat','AI sohbet genişliği')} aria-orientation="vertical"
+  aria-valuemin={paneMin} aria-valuemax={paneMax} aria-valuenow={Math.round(paneDisplay)}
+  on:pointerdown={resizeStart} on:pointermove={resizeMove} on:pointerup={resizeEnd}
+  on:pointercancel={resizeEnd} on:lostpointercapture={resizeEnd} on:keydown={resizeKey}></div>
+{/if}
 <div class="chat-title" role="group" aria-label={$t("Selected analysis and period","Seçili analiz ve dönem")}><div><h2><Icon name="ai"/>{$t("Analyst","Analist")}</h2><span class="fine">{titles[view]} · {contextLabel}</span></div>
 <div class="chat-tools">
 <button disabled={busy} on:click={()=>connections.open()} title={$t("AI settings","AI Ayarları")} aria-label={$t("Open chat settings","Sohbet ayarlarını aç")}><Icon name="gear"/></button>
@@ -565,7 +631,7 @@ function heat(i:number,j:number,n:number,den:number){
  <div role="log" aria-live="polite" aria-label={$t("Conversation","Konuşma")}>
  {#each visible as turn,i}
  <div class="bubble">{turn.text}</div>
- <article class:failed={turn.result.failed}><b class="who">{turn.result.failed?$t("No response","Yanıt alınamadı"):turn.result.comment?(turn.result.router==='openai'?'OpenAI API':turn.result.router==='go'?'OpenCode Go':'Codex')+$t(" · AI interpretation"," · AI yorumu"):turn.result.router==='scope'?$t('Check selection','Seçimi kontrol edin'):turn.result.router==='local'?$t("Local model · Analyst","Yerel model · Analist"):$t("Built-in explanations","Yerel açıklama")}</b>
+ <article class:failed={turn.result.failed}><b class="who">{turn.result.failed?$t("No response","Yanıt alınamadı"):turn.result.comment?(turn.result.router==='openai'?'OpenAI API':turn.result.router==='go'?'OpenCode Go':'Codex')+$t(" · AI interpretation"," · AI yorumu"):turn.result.router==='evidence'?$t('Calculated evidence','Hesaplanan bulgu'):turn.result.router==='scope'?$t('Check selection','Seçimi kontrol edin'):turn.result.router==='local'?$t("Local model · Analyst","Yerel model · Analist"):$t("Built-in explanations","Yerel açıklama")}</b>
  {#if turn.result.comment}<p class="chat-message">{turn.result.comment}</p><b class="who">{$t("Calculated evidence","Hesaplanan bulgu")}</b>{/if}
  {#if turn.result.warning}<p class="chat-notice">{turn.result.warning}</p>{/if}
  <div class="chat-message">{turn.result.message}</div>

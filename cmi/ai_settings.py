@@ -10,9 +10,10 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from .assistant import (check_codex_login, codex_environment, exe,
+from .assistant import (check_codex_login, codex_environment, codex_request, exe,
                         explanation_prompt, validate_explanation, valid_model, EFFORTS)
 from .ingest import check, PublicError
+from .credentials import CredentialStore
 from . import __version__
 
 API = 'https://api.openai.com/v1'
@@ -61,15 +62,17 @@ def local_models_url(port):
 class CatalogRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, hide_input_in_errors=True)
     key: SecretStr | None = None
-    reuse_revision: int | None = Field(default=None,ge=1)
+    reuse_revision: int | None = Field(default=None,ge=0)
     port: int | None = Field(default=None,ge=1024,le=65535)
 
     def resolve_key(self, provider, session):
         if self.reuse_revision is not None:
-            check(provider in ('openai','go') and self.key is None and session.api
-                  and self.reuse_revision==session.revision and session.provider==provider,
+            saved=session.saved.get(provider)
+            current=session.api if session.provider==provider else None
+            check(provider in ('openai','go') and self.key is None and (current or saved)
+                  and self.reuse_revision==session.revision,
                   'Oturum değişti. API anahtarını yeniden girin.')
-            return session.api.key
+            return (current or saved).key
         if provider=='openai':
             check(self.key and re.fullmatch(r'sk-[a-zA-Z0-9_-]{12,480}',self.key.get_secret_value()),
                   'OpenAI API anahtarını kontrol edin.')
@@ -88,6 +91,7 @@ class Connection(CatalogRequest):
     effort: str = ''
     chart: Literal['codex','gemini','deepseek','ember','go','openai'] | None = None
     chart_model: str = Field(default='',max_length=96)
+    remember: bool = False
 
     def validate_fields(self,session):
         if self.provider=='go':
@@ -120,7 +124,9 @@ def request_json(url, *, key=None, body=None, transport=None, session=None):
               or (url.startswith(API+'/models/') and valid_model(url.removeprefix(API+'/models/'))),
               'Geçersiz API adresi.')
     else:
-        check((url==GO_MODELS and body is None) or re.fullmatch(r'http://127\.0\.0\.1:\d+/v1/models',url),
+        check((url==GO_MODELS and body is None)
+              or (body is None and re.fullmatch(r'http://127\.0\.0\.1:\d+/v1/models',url))
+              or (body is not None and re.fullmatch(r'http://127\.0\.0\.1:\d+/v1/chat/completions',url)),
               'Geçersiz yerel adres.')
     headers={'Authorization':'Bearer '+key.get_secret_value()} if key else {}
     if url.startswith(GO+'/'):
@@ -328,24 +334,52 @@ def api_chart(spec,topic,*,session=None,protocol=None):
     return view
 
 
-def api_explanation(spec,question,facts,focus,*,session=None,protocol=None,**context):
+def api_explanation(spec,question,facts,focus,*,session=None,protocol=None,scope='',**context):
     if spec.provider=='go':
         _,instructions,task=explanation_prompt(question,facts,focus,plain=True,**context)
         instructions='Write the explanatory caption for a CMI dashboard card. '+instructions
         reply=unwrap(go_text(spec,session,protocol,instructions,task))
         # Older and compatible servers may still return the requested caption in a JSON envelope.
+        result=dict(fact=focus,comment=reply)
         if reply.startswith('{'):
-            result=parse_json(reply)
-        else:
-            result=dict(fact=focus,comment=reply)
-        return validate_explanation(result,facts)
+            payload=parse_json(reply)
+            check(isinstance(payload,dict) and isinstance(payload.get('comment'),str),'API yanıtı analiz biçimiyle uyumlu değil.')
+            result['comment']=payload['comment']
+            if isinstance(payload.get('fact'),str) and payload['fact'] in facts:
+                result['fact']=payload['fact']
+        return validate_explanation(result,facts,secret=spec.key.get_secret_value(),scope=scope)
     schema,instructions,task=explanation_prompt(question,facts,focus,**context)
-    return validate_explanation(parse_json(responses_text(API+'/responses',spec,instructions,task,schema=schema)),facts)
+    return validate_explanation(parse_json(responses_text(API+'/responses',spec,instructions,task,schema=schema)),
+                                facts,secret=spec.key.get_secret_value(),scope=scope)
+
+
+def report_text(ai,instructions,task,session_id):
+    """Ask for one management brief. Reports never send a free-form user prompt."""
+    if ai.provider=='go':
+        return go_text(ai.api,session_id,ai.go_route(),
+                       'Write the narrative fields for a CMI report. '+instructions,task)
+    if ai.provider=='openai':
+        return responses_text(API+'/responses',ai.api,instructions,task)
+    if ai.provider=='local':
+        body=dict(model=ai.model,max_tokens=3072,stream=False,messages=[
+            {'role':'system','content':instructions},{'role':'user','content':task}])
+        result=request_json(f'http://127.0.0.1:{ai.port}/v1/chat/completions',body=body)
+        return provider_output(result,'chat-completions')
+    schema=dict(type='object',additionalProperties=False,required=['text'],
+                properties={'text':{'type':'string'}})
+    with tempfile.TemporaryDirectory() as wd:
+        answer=codex_request(exe('codex'),wd,codex_environment(wd),schema,instructions,task,**ai.codex)
+    check(isinstance(answer,dict) and isinstance(answer.get('text'),str),'Model raporu geçerli metin içermiyor.')
+    return answer['text']
 
 
 class Session:
     """Settings can lower an operator limit, never replenish already spent requests."""
-    def __init__(self):
+    def __init__(self,root=None):
+        self.store=CredentialStore(root) if root is not None else None
+        self.saved={}
+        self.store_error=False
+        self.active_saved=None
         value=os.getenv('CMI_LIVE_REQUESTS')
         self.ceiling=max(0,int(value)) if value is not None else None
         self.limit=self.ceiling if value is not None else 0
@@ -363,6 +397,53 @@ class Session:
         if not (self.port and self.port.isdigit() and len(self.port)<=5 and 1024<=int(self.port)<=65535
                 and valid_model(self.model,True)):
             self.model=self.port=None
+        self.load_saved()
+
+    def load_saved(self):
+        if self.store is None:
+            return
+        try:
+            content=self.store.load()
+            profiles=content.get('profiles',{})
+            keys={}
+            for provider in ('go','openai'):
+                if provider in profiles:
+                    spec=Connection.model_validate(profiles[provider])
+                    check(spec.provider==provider and spec.reuse_revision is None,'Geçersiz kayıtlı bağlantı.')
+                    spec.validate_fields(self)
+                    keys[provider]=spec
+            self.saved=keys
+            active=content.get('active')
+            if active in keys and self.ceiling!=0:
+                spec=keys[active]
+                configured=spec.limit
+                if self.ceiling is not None and (configured is None or configured>self.ceiling):
+                    spec=spec.model_copy(update={'limit':self.ceiling})
+                self.active_saved=active
+                self.activate(spec)
+        except Exception:
+            self.store_error=True
+
+    def persist(self,profiles,active):
+        check(self.store and self.store.mode,'Bu cihazda güvenli anahtar deposu kullanılamıyor.')
+        payload={}
+        for provider,spec in profiles.items():
+            payload[provider]=spec.model_dump(exclude={'key','reuse_revision'})
+            payload[provider]['key']=spec.key.get_secret_value()
+        self.store.save({'active':active,'profiles':payload})
+        self.saved=profiles
+        self.active_saved=active
+        self.store_error=False
+
+    def contains_credential(self,text):
+        return any(c and c.key.get_secret_value() in text for c in (self.api,*self.saved.values()))
+
+    def forget(self,provider):
+        if provider in self.saved:
+            remaining={p:s for p,s in self.saved.items() if p!=provider}
+            self.persist(remaining,None if provider==self.active_saved else self.active_saved)
+        if self.provider==provider:
+            self.activate(Connection(provider='rules'))
 
     @property
     def left(self):
@@ -370,7 +451,9 @@ class Session:
 
     def public(self):
         return dict(provider=self.provider,limit=self.limit,used=self.used,ceiling=self.ceiling,
-                    revision=self.revision,port=self.port,chart=self.chart,chart_model=self.chart_model,codex=self.codex,api_model=self.api.model if self.api else None)
+                    revision=self.revision,port=self.port,chart=self.chart,chart_model=self.chart_model,codex=self.codex,
+                    api_model=self.api.model if self.api else None,storage=self.store.mode if self.store else None,
+                    storage_error=self.store_error,saved_models={provider:s.model for provider,s in self.saved.items()})
 
     def apply(self,spec):
         if spec.provider in REMOTE:
@@ -379,9 +462,16 @@ class Session:
                   'Oturum sınırını ve kullanılan istek sayısını kontrol edin.')
             if spec.provider=='codex':
                 inspect_connection(spec)
-            self.limit=limit
-        else:
-            self.limit=0
+        if spec.remember and spec.provider in ('openai','go'):
+            stored=spec.model_copy(update={'reuse_revision':None})
+            self.persist({**self.saved,spec.provider:stored},spec.provider)
+        elif self.active_saved is not None or spec.provider in self.saved:
+            profiles={p:s for p,s in self.saved.items() if p!=spec.provider}
+            self.persist(profiles,None)
+        self.activate(spec)
+
+    def activate(self,spec):
+        self.limit=(spec.limit if spec.limit is not None else self.ceiling) if spec.provider in REMOTE else 0
         self.api=spec if spec.provider in ('openai','go') else None
         self.codex=dict(model=spec.model,effort=spec.effort) if spec.provider=='codex' else {}
         self.chart=spec.chart or (spec.provider if spec.provider in REMOTE else 'codex')

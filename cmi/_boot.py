@@ -7,7 +7,7 @@ import re
 import sys
 from pathlib import Path
 
-BASE = "1.4.0"
+BASE = "1.5.0"
 STORE = Path(sys.prefix).resolve() / ".cmi-releases" if sys.prefix != sys.base_prefix else None
 TAG = re.compile(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}")
 HASH = re.compile("[a-f0-9]{64}")

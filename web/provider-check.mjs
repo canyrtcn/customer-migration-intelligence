@@ -76,7 +76,7 @@ try{
  await click('Updates')
  await page.getByText('GitHub Releases · Private repository').waitFor()
  const live=process.env.CMI_CHECK_PRIVATE==='1'
- if(!live)await page.route('**/api/updates/check',route=>route.fulfill({json:{available:false,version:'1.4.0'}}))
+ if(!live)await page.route('**/api/updates/check',route=>route.fulfill({json:{available:false,version:'1.5.0'}}))
  await click('Check for updates')
  await page.getByText('The app is up to date.').waitFor({timeout:25000})
  await click('Cohorts')
@@ -202,7 +202,7 @@ try{
  await page.locator('aside article').first().waitFor({state:'hidden'})
  await page.unroute('**/api/ask')
  await click('Open chat settings')
- assert.match(await key.getAttribute('placeholder'),/current in-memory key/)
+ assert.match(await key.getAttribute('placeholder'),/current in-memory key|saved key/)
  await models.selectOption('deepseek-v4.1-flash')
  await choose('Use in chat')
  await settings.waitFor({state:'hidden'})

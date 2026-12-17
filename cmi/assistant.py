@@ -206,7 +206,8 @@ def explanation_prompt(question, facts, focus, *, language='tr', history=(), pla
         'what cannot be inferred and one concrete next check when useful. Give enough detail for a beginner. '
         'For analytical questions use two or three short paragraphs unless the user asks for brevity. '
         'The selected fact is displayed verbatim below the answer. '
-        'Keep all numeric values in that fact only. No digits, URLs, commands, markdown, unsupported causes or private data.')
+        'Quote figures only when they are present verbatim in the supplied evidence. '
+        'Use plain prose and clear next steps. Avoid links, commands, unsupported causes and private data.')
     if plain:instructions+=' Return only the visible caption as plain text.'
     payload=dict(question=question,focus=focus,facts=facts)
     if history:payload['previous']=history
@@ -214,20 +215,54 @@ def explanation_prompt(question, facts, focus, *, language='tr', history=(), pla
     return schema,instructions,task
 
 
-def validate_explanation(reply,facts):
-    check(type(reply)==dict and set(reply)=={'fact','comment'} and isinstance(reply['fact'],str) and reply['fact'] in facts,'Geçersiz kanıt')
-    comment=reply['comment']
-    check(type(comment)==str and 0<len(comment.strip())<=3200 and not private(comment)
-          and not re.search(r'\d|https?|[<>%]',comment,re.I),
-          'Model yorumu denetimi geçemedi')
-    return reply['fact'],comment.strip()
+# Match the figures that can be attributed to calculated evidence. Percentages and
+# counts are distinct, including when the percent sign is prefixed in Turkish.
+FIGURE = re.compile(r'(?<![\w.])(?:%\s*)?[+\-−]?\d+(?:[.,]\d+)*(?:\s*%)?')
+SENTENCE = re.compile(r'(?<=[.!?])\s+(?=[A-ZÇĞİÖŞÜ"“])')
 
-def codex_explanation(question, facts, focus, *, model="", effort="", **context):
+
+def figures(text):
+    return {s.group().replace(' ','').replace('−','-').strip('+').strip('%').replace(',','.')
+            +( '%' if '%' in s.group() else '') for s in FIGURE.finditer(text)}
+
+
+def clean_comment(text,evidence,*,secret='',limit=3200):
+    """Keep usable sentences and grounded figures, without forwarding raw model output."""
+    check(isinstance(text,str),'Model yorumu denetimi geçemedi')
+    text=unicodedata.normalize('NFKC',text[:24000])
+    text=re.sub(r'<(?:think|analysis)>[\s\S]*?</(?:think|analysis)>','',text,flags=re.I)
+    text=re.sub(r'(?m)^[ \t]*(?:#{1,6}\s+|[-*•]\s+|\d{1,2}[.)]\s+)','',text)
+    text=re.sub(r'[*\x60]{1,3}(?=\S)|(?<=\S)[*\x60]{1,3}','',text)
+    allowed=figures(evidence)
+    blocks=[]
+    for line in text.splitlines():
+        accepted=[]
+        for sentence in SENTENCE.split(line.strip()):
+            if not sentence or (secret and secret in sentence) or private(sentence) or '<' in sentence or '>' in sentence:
+                continue
+            if figures(sentence)-allowed:
+                continue
+            accepted.append(sentence)
+        if accepted:
+            blocks.append(' '.join(accepted))
+    check(blocks,'Model yorumu denetimi geçemedi')
+    comment='\n\n'.join(blocks)
+    return comment if len(comment)<=limit else comment[:limit].rsplit(' ',1)[0]+'…'
+
+
+def validate_explanation(reply,facts,*,secret='',scope=''):
+    check(type(reply)==dict and set(reply)=={'fact','comment'} and isinstance(reply['fact'],str) and reply['fact'] in facts,
+          'Geçersiz kanıt')
+    evidence='\n'.join([scope,*facts.values()])
+    return reply['fact'],clean_comment(reply['comment'],evidence,secret=secret)
+
+
+def codex_explanation(question, facts, focus, *, model="", effort="", scope='', **context):
     schema,instructions,task=explanation_prompt(question,facts,focus,**context)
     with tempfile.TemporaryDirectory() as wd:
         env=codex_environment(wd)
         reply=codex_request(exe('codex'),wd,env,schema,instructions,task,model=model,effort=effort)
-    return validate_explanation(reply,facts)
+    return validate_explanation(reply,facts,scope=scope)
 
 
 def design(provider,topic,session=None,**options):

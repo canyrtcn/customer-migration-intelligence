@@ -121,12 +121,14 @@ class Connections(TestCase):
         self.post(dict(provider='rules'))
         self.assertEqual(self.post(reuse|dict(reuse_revision=3)).status_code,400)
 
-    def test_unsafe_comment_fails_without_changing_provider(self):
+    def test_unsafe_comment_returns_labelled_evidence_without_changing_provider(self):
         self.post(self.spec)
         with patch('cmi.server.api_explanation',side_effect=ValueError('Model yorumu denetimi geçemedi')):
             response=self.ask(openai=True,api_consent=True,ai_revision=1)
-        self.assertEqual(response.status_code,400)
-        self.assertIn('doğrulanamadı',response.json()['detail'])
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json()['router'],'evidence')
+        self.assertIn('hesapladığı bulgu',response.json()['warning'])
+        self.assertNotIn('comment',response.json())
         self.assertEqual(self.state()['ai']['provider'],'openai')
         self.assertEqual(self.state()['live'],0)
 

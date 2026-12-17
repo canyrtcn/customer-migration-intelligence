@@ -10,13 +10,15 @@ from pydantic import BaseModel,ConfigDict,Field
 from .workspace import Workspace,uid
 from .analytics import D
 from .ingest import check, PublicError
+from .import_mapping import Mapping, inspect as inspect_columns
 from .assistant import answer,design,MODELS,local_tool
 from .export import package
+from .reporting import snapshot, brief_prompt, read_brief, excel
 from .integrations import Integration
 from .updates import Updater
 from .assistant import codex_explanation,intent,private
 from .insights import describe
-from .ai_settings import Session, CatalogRequest, Connection, inspect_connection, api_explanation, provider_catalog, api_chart
+from .ai_settings import Session, CatalogRequest, Connection, inspect_connection, api_explanation, provider_catalog, api_chart, report_text
 
 class Strict(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
@@ -47,6 +49,8 @@ class Context(Strict):
     band:int|None=Field(default=None,ge=0,le=4)
 class ClearChat(Strict):
     conversation:str=Field(pattern='^[a-f0-9]{32}$')
+class ForgetKey(Strict):
+    provider:Literal['go','openai']
 class Language(Strict):
     language:Literal['en','tr']
 class Question(Strict):
@@ -66,6 +70,12 @@ class Install(Strict):
     token:str=Field(min_length=16,max_length=64,pattern='^[A-Za-z0-9_-]+$')
 class Revert(Strict):
     target:str=Field(max_length=24)
+class Report(Strict):
+    run:str=Field(max_length=32)
+    date:str=Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
+    language:Literal['en','tr']='en'
+    revision:int=Field(ge=0)
+    consent:bool=False
 class Designer(Strict):
     provider:Literal['codex','gemini','deepseek','ember','go','openai']
     ai_revision:int|None=None
@@ -83,10 +93,11 @@ def create(root,origin,secret):
     folder=Path(__file__).with_name('static')
     sessions={}
     suggestions={}
+    reports={}
     live=threading.Lock()
     job_lock=threading.Lock()
     integration_lock=threading.Lock()
-    ai=Session()
+    ai=Session(root)
     def safe_error(ex):
         if isinstance(ex,PublicError):
             msg=str(ex)
@@ -109,7 +120,7 @@ def create(root,origin,secret):
             return Response(status_code=401)
         if req.method=='POST':
             n=req.headers.get('content-length','')
-            if not n.isdigit() or int(n)>(12000000 if req.url.path=='/api/stage' else 4096):
+            if not n.isdigit() or int(n)>(12000000 if req.url.path in ('/api/stage','/api/import/columns') else 4096):
                 return Response(status_code=413)
         try:res=await call_next(req)
         except Exception as ex:
@@ -161,6 +172,16 @@ def create(root,origin,secret):
                     connections=[kind for kind,mode in integrations['sources'].items() if mode!='off'],
                     live=ai.left,ai=ai.public(),local_model=ai.model,providers=MODELS,external=integrations['mcp'] in ('operator','http'))
 
+    @api.post('/api/ai/forget')
+    def forget(x:ForgetKey):
+        check(live.acquire(False),'Devam eden model isteğini bekleyin.')
+        try:
+            ai.forget(x.provider)
+            sessions.clear()
+            suggestions.clear()
+            return dict(ai=ai.public(),live=ai.left,local_model=ai.model)
+        finally:live.release()
+
     @api.post('/api/ai/{operation}')
     async def connection(operation:Literal['check','configure'],request:Request):
         # Parse here so validation errors never echo a submitted credential.
@@ -202,17 +223,38 @@ def create(root,origin,secret):
         return update_action('rollback',lambda:updates.rollback(x.target))
     @api.post('/api/plan')
     def plan(x:Plan):return ws.plan(x.model_dump())
+    @api.post('/api/import/columns')
+    async def columns(r:Request,source:Literal['csv','xlsx'],sheet:int=0,delimiter:Literal[',',';']=',',detect:bool=True):
+        from starlette.concurrency import run_in_threadpool
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            path=Path(tmp)/('input.'+source)
+            path.write_bytes(await r.body())
+            try:
+                return await run_in_threadpool(inspect_columns,path,delimiter,sheet,detect)
+            except PublicError:
+                raise
+            except Exception:
+                raise PublicError('Dosya başlıkları okunamadı.') from None
+
     @api.post('/api/stage')
     async def stage(r:Request,source:Literal['csv','xlsx','sqlite','rest'],start:D,end:D,
                     gap_start:D|None=None,gap_end:D|None=None,dedup:bool=False,delimiter:Literal[',',';']=',',dmy:bool=False):
         from starlette.concurrency import run_in_threadpool
         check(bool(gap_start)==bool(gap_end),'Eksik tarih')
         gaps=[(gap_start,gap_end)] if gap_start else []
+        raw_mapping=r.headers.get('x-cmi-mapping')
+        mapping=None
+        if raw_mapping:
+            check(source in ('csv','xlsx') and len(raw_mapping)<=1024,'Sütun eşleştirmesini kontrol edin.')
+            try:
+                mapping=Mapping.model_validate_json(raw_mapping)
+            except ValueError:
+                raise PublicError('Sütun eşleştirmesini kontrol edin.') from None
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             path=Path(tmp)/('input.'+source)
             if source in ('csv','xlsx'):
                 path.write_bytes(await r.body())
-            return await run_in_threadpool(ws.stage,source,start,end,path,gaps,dedup,delimiter,dmy)
+            return await run_in_threadpool(ws.stage,source,start,end,path,gaps,dedup,delimiter,dmy,mapping)
     @api.post('/api/dismiss/{key}')
     def close(key:str): ws.dismiss(key)
     @api.post('/api/confirm')
@@ -250,7 +292,7 @@ def create(root,origin,secret):
         s=ws.current()
         check(x.run==s['run'],'Eski sürüm')
         check(sum([x.local_model,x.codex,x.openai,x.go])<=1,'Tek bir model seçin')
-        check(not private(x.text) and not (ai.api and ai.api.key.get_secret_value() in x.text),
+        check(not private(x.text) and not ai.contains_credential(x.text),
               'Dosya yolu, anahtar veya özel bilgi yazmayın.')
         def check_revision():
             check(x.ai_revision in (None,ai.revision),'AI ayarları değişti. Sayfayı yenileyin.')
@@ -277,7 +319,11 @@ def create(root,origin,secret):
                     args=(x.text,result['facts'],result['focus'])
                     thread=(x.conversation,x.run,x.date,x.context.model_dump_json(),x.language,provider)
                     sid,history=ai.threads.get(thread,(secrets.token_hex(16),[]))
-                    context=dict(language=x.language,history=history)
+                    if x.conversation and thread not in ai.threads:
+                        if len(ai.threads)>=24:
+                            ai.threads.pop(next(iter(ai.threads)))
+                        ai.threads[thread]=(sid,history)
+                    context=dict(language=x.language,history=history,scope=result['evidence'])
                     if x.codex:
                         focus,comment=codex_explanation(*args,**ai.codex,**context)
                     else:
@@ -287,8 +333,6 @@ def create(root,origin,secret):
                     check(ws.current()['run']==x.run,'Sürüm değişti')
                     result['comment']=comment
                     if x.conversation:
-                        if thread not in ai.threads and len(ai.threads)>=24:
-                            ai.threads.pop(next(iter(ai.threads)))
                         turn=dict(question=x.text,fact=focus,comment=comment)
                         ai.threads[thread]=(sid,(history+[turn])[-3:])
                     result.update(router=provider,live=ai.left,used=ai.used)
@@ -297,10 +341,14 @@ def create(root,origin,secret):
                 except Exception as ex:
                     ws.audit('provider-failed',x.run,provider+' / '+type(ex).__name__)
                     if isinstance(ex,ValueError) and str(ex) in ('Model yorumu denetimi geçemedi','Geçersiz kanıt'):
-                        raise PublicError('Model yanıtı doğrulanamadı. Soruyu yeniden ifade edin.') from None
-                    if isinstance(ex,subprocess.TimeoutExpired):
+                        result.update(router='evidence',live=ai.left,used=ai.used)
+                        result['warning']=('The model supplied no supported commentary. The calculated result is below.'
+                                           if x.language=='en' else
+                                           'Modelden doğrulanabilir yorum gelmedi. Aşağıda CMI’nin hesapladığı bulgu var.')
+                    elif isinstance(ex,subprocess.TimeoutExpired):
                         raise PublicError('Codex zaman aşımına uğradı. İstek tekrarlanmadı.') from None
-                    raise
+                    else:
+                        raise
                 check(ws.current()['run']==x.run,'Sürüm değişti')
             finally:live.release()
         if result and x.local_model:
@@ -338,6 +386,44 @@ def create(root,origin,secret):
             a['message']=command(a,s['data'],x.date)
         ws.audit('local',x.run,a['action'])
         return a
+    @api.post('/api/report/{operation}')
+    def report(operation:Literal['view','generate','export'],x:Report):
+        current=ws.current()
+        check(x.run==current['run'],'Sürüm değişti')
+        evidence=snapshot(current['data'],x.run,x.date,x.language)
+        check(x.revision==ai.revision,'AI ayarları değişti. Sayfayı yenileyin.')
+        key=(x.run,current['rev'],x.date,x.language,ai.revision)
+        narrative=reports.get(key)
+        if operation=='generate':
+            check(x.consent and ai.provider in ('go','openai','codex','local'),'Rapor için model bağlantısı ve onay gerekli.')
+            check(x.run in ('demo','uci') or ai.provider=='local','Özel veri raporları için yerel model kullanın.')
+            check(evidence['metrics']['customers'] is not None,'Bu kesitte rapor için yeterli veri yok.')
+            check(live.acquire(False),'Devam eden model isteğini bekleyin.')
+            try:
+                check(x.revision==ai.revision,'AI ayarları değişti. Sayfayı yenileyin.')
+                if ai.provider!='local':
+                    ai.charge()
+                instructions,task=brief_prompt(evidence)
+                ws.audit('report',x.run,ai.provider)
+                reply=report_text(ai,instructions,task,secrets.token_hex(16))
+                sections=read_brief(reply,task,secret=ai.api.key.get_secret_value() if ai.api else '')
+                actual=ws.current()
+                check(actual['run']==x.run and actual['rev']==current['rev'],'Sürüm değişti')
+                narrative=dict(sections=sections,provider=ai.provider,model=ai.api.model if ai.api else
+                               ai.codex.get('model') if ai.provider=='codex' else ai.model)
+                if key not in reports and len(reports)>=12:
+                    reports.pop(next(iter(reports)))
+                reports[key]=narrative
+            except subprocess.TimeoutExpired:
+                raise PublicError('Model raporu zaman aşımına uğradı.') from None
+            finally:live.release()
+        if operation=='export':
+            body=excel(evidence,narrative['sections'] if narrative else None,
+                       narrative['provider'] if narrative else None)
+            return Response(body,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                            headers={'Content-Disposition':f'attachment; filename="CMI-report-{x.date}.xlsx"'})
+        return dict(**evidence,narrative=narrative,live=ai.left,used=ai.used)
+
     @api.post('/api/chart')
     def suggest(x:Designer):
         check(live.acquire(False),'Bekleyin')

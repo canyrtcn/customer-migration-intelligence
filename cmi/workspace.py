@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from .analytics import D,analyze,demo
 from .ingest import check,read_table
 from .integrations import Integrations
+from .import_mapping import mapped_rows
 
 BUNDLED=Path(__file__).with_name('data')
 def encode(x):
@@ -67,22 +68,25 @@ class Workspace:
     def audit(self,kind,run,detail):
         with self.conn() as c:self.log(c,kind,run,detail)
 
-    def collect(self,source,path=None,dedup=False,delimiter=',',dmy=False):
-        if source in ('csv','xlsx'):return read_table(path,dedup,delimiter,dmy)
+    def collect(self,source,path=None,dedup=False,delimiter=',',dmy=False,mapping=None):
+        if source in ('csv','xlsx'):
+            if mapping is not None:
+                return mapped_rows(path,mapping,delimiter,dmy,dedup)
+            return read_table(path,dedup,delimiter,dmy)
         check(not dedup and not dmy and delimiter==',','Dosya kuralı')
         if source in ('sqlite','rest'):return self.integrations.collect(source)
         raise ValueError('Kaynak')
 
-    def stage(self,source,start,end,path=None,gaps=(),dedup=False,delimiter=',',dmy=False):
+    def stage(self,source,start,end,path=None,gaps=(),dedup=False,delimiter=',',dmy=False,mapping=None):
         check(self.lock.acquire(False),'İşlem sürüyor')
-        try:return self._stage(source,start,end,path,gaps,dedup,delimiter,dmy)
+        try:return self._stage(source,start,end,path,gaps,dedup,delimiter,dmy,mapping)
         finally:self.lock.release()
 
-    def _stage(self,source,start,end,path,gaps,dedup,delimiter,dmy):
+    def _stage(self,source,start,end,path,gaps,dedup,delimiter,dmy,mapping):
         today=time.time()
         self.expire()
         check(not self.cache,'Önceki taslağı kapatın')
-        rows,q=self.collect(source,path,dedup,delimiter,dmy)
+        rows,q=self.collect(source,path,dedup,delimiter,dmy,mapping)
         q.update(dedup=dedup,dmy=dmy,delimiter=delimiter if source=='csv' else None)
         check(90<=(end-start).days<=3660 and end<=D.today() and all(start<=a<b<=end for a,b in gaps),'Kapsam')
         pack=gzip.compress(encode([rows,q]).encode(),compresslevel=1,mtime=0)

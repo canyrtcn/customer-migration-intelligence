@@ -1,10 +1,12 @@
 # Customer Migration Intelligence
 
+![Customer Migration Intelligence cover with blue segment transition bands](docs/cmi-cover.png)
+
 **How many inactive customers returned last month? How many others stopped buying?**
 
 Customer Migration Intelligence (CMI) turns transaction histories into monthly customer segments. Follow movement between segments, compare repeat purchases across cohorts, and test 60-day inactivity forecasts against later purchases. Each dashboard connects the headline number to the customer counts behind it.
 
-[Install with an agent](#install-with-an-agent) · [Türkçe kurulum](#install-with-an-agent) · [Manual setup](#manual-setup) · [Explore the demo](#explore-the-demo) · [Model evaluation](#model-evaluation) · [Bring your own data](#bring-your-own-data)
+[Install with an agent](#install-with-an-agent) · [Türkçe kurulum](#install-with-an-agent) · [Manual setup](#manual-setup) · [AI report](#ai-report) · [Explore the demo](#explore-the-demo) · [Model evaluation](#model-evaluation) · [Bring your own data](#bring-your-own-data)
 
 ## What a net change of 188 hides
 
@@ -18,6 +20,18 @@ In the bundled **Online Retail II** example, the inactive group shrank by 188 cu
 | **Inactive on 1 December** | **2,991** | **3,179 + 229 − 417** |
 
 The **reactivation rate was 13.12%** (417 of 3,179). A team tracking only the net change would miss 229 customers who just crossed the inactivity threshold. CMI lets analysts examine that group separately from the returning customers. Measuring whether a campaign caused the returns would require a separate study.
+
+## AI report
+
+Open **AI report** below **Experiments** and choose a monthly snapshot. The page shows current and prior segment counts, the transition matrix, reactivation and its denominator, and the available experiment evidence. In the bundled December 2011 card example, 77 customers became dormant and 82 reactivated. The reactivation rate uses the 165 previously dormant customers who could be matched across snapshots.
+
+Use **Request AI report** to ask the connected model for an executive summary, findings, recommended actions and conditions to check. CMI adds a calculated action table with suggested roles and measures. Review the proposal with your team before taking action. A connected loopback model can review imported data. External providers receive only the bundled examples and require approval before each request.
+
+**Excel** downloads a formatted workbook with the selected evidence and available commentary. **Print / PDF** opens the print dialog with a report layout. In chat, drag the separator on the left edge of the Analyst panel to change its width. A focused separator also accepts the arrow keys.
+
+![AI report showing the synthetic portfolio metrics and example commentary](docs/ai-decision-report.png)
+
+*Running application with the bundled synthetic portfolio and simulated model commentary for the illustration.*
 
 ## Install with an agent
 
@@ -109,7 +123,7 @@ CMI chooses models on validation months and evaluates them on later, held-out mo
 
 A candidate must beat every baseline on both validation and test averages. It must also beat the selected reference in at least four of six months for segment mix or three of five months for inactivity.
 
-**A useful failure case.** On the synthetic portfolio, RFM+ had a slightly lower average test error than the recency-band baseline, yet won only **two of five** months. CMI flags the result as insufficient evidence. You can inspect this example by switching back to **Sentetik kart**.
+**A useful failure case.** On the synthetic portfolio, RFM+ had a slightly lower average test error than the recency-band baseline, yet won only **two of five** months. CMI flags the result as insufficient evidence. You can inspect this example by switching back to **Synthetic cards**.
 
 <details>
 <summary>Eligibility, time boundaries, and interpretation</summary>
@@ -125,7 +139,7 @@ See the [snapshot and flow calculations](cmi/analytics.py) and [model selection 
 
 ## Bring your own data
 
-Open **Data sources** and preview the quality checks before approving an import. For this example use **2024-01-01** as the inclusive start and **2024-07-01** as the exclusive end. The short sample exercises segmentation and includes a refund.
+Open **Data sources** and choose a CSV or XLSX file. CMI suggests matches for the customer, invoice, date and amount columns. Review the choices, select a worksheet for multi-sheet Excel files, and confirm the currency and number format where needed. Enter the period the file covers. **Review quality** shows what would be imported before you approve the new version. The uploaded source file and previous CMI dataset stay intact. For this example use **2024-01-01** as the inclusive start and **2024-07-01** as the exclusive end. The short sample exercises segmentation and includes a refund.
 
 ```csv
 event_id,customer,invoice,at,kind,amount,currency,available
@@ -135,12 +149,14 @@ e3,u1,r1,2024-03-02,refund,-20,TRY,
 e4,u1,i3,2024-05-04,purchase,140,TRY,
 ```
 
+![Guided import with suggested column matches on a sample transaction file](docs/guided-import.png)
+
 <details>
 <summary>File limits, event semantics, SQLite, and REST</summary>
 
-- **Files** · Upload a UTF-8 CSV with a comma or semicolon delimiter, or a single-sheet XLSX without formulas. Files may contain up to 100,000 data rows and 12 MB.
-- **Identity** · Use a unique event ID per row. Line items on a purchase invoice must share a customer and timestamp. Missing customer IDs are excluded. Conflicting event IDs stop the import.
-- **Money** · Use one currency per dataset (GBP, TRY, EUR, or USD). Purchases are positive, refunds negative. Pending, declined, and card-closure events do not count as purchases.
+- **Files** · Upload a UTF-8 CSV with a comma or semicolon delimiter, or an XLSX worksheet without formulas. Files may contain up to 100,000 data rows and 12 MB.
+- **Identity** · Map a unique event ID when your source provides one. Guided import can generate per-row IDs when no source ID is available. Exact duplicate handling requires a source event ID. Line items on a purchase invoice must share a customer and timestamp. Missing customer IDs are excluded. Conflicting event IDs stop the import.
+- **Money** · Use one currency per dataset (GBP, TRY, EUR, or USD). Purchases are positive, refunds negative. Map the type column if the file contains pending, declined or closure events. Those events are excluded from purchase activity. If no type column is mapped, CMI uses the amount sign to distinguish purchases and refunds.
 - **Time** · Use local ISO timestamps without timezone offsets. `available` records when the event became known. Leave it empty to use `at`. Declare gaps in coverage.
 - **SQLite** · In **Integrations**, enter the path to a database with a `cmi_events` table or view exposing the eight event columns. CMI opens it read-only. `CMI_SQLITE` also works for operator setup.
 - **REST** · In **Integrations**, enter an HTTPS or loopback HTTP endpoint and an optional bearer token. Operators can also use `CMI_REST` and `CMI_REST_TOKEN`. A single page returns `{"events":[...],"next":null}`. Paginated results need a stable `snapshot` and use `cursor` for subsequent pages. The limits are 50 pages, 12 MB total, and 100,000 events.
@@ -161,8 +177,9 @@ Open **AI settings** to choose the response source and chart model. The app star
 - **OpenCode Go** loads the current text model catalog when opened. Enter a Go API key and select a model. The request uses the catalog's recommended API for Muse Ember, DeepSeek and Messages models. Go supplies the commentary, while CMI supplies the calculated evidence. A conversation-specific `x-opencode-session` header is reused for follow-up questions. Connection checks cover quota and catalog membership. Generation access depends on workspace permissions, subscription and region. Review the provider's paid overage settings before generating. [OpenCode Go](https://opencode.ai/docs/console/go/)
 - **OpenAI API** lists models for the supplied key. Choose a text model that supports structured Responses. For a **local model**, enter the loopback server port and list its models. Local chat requires tool calling.
 - **Chart suggestions** use the selected chat model by default. You can also list and select the models available through the signed-in **Antigravity** CLI for chart suggestions.
-- **Privacy** · External explanations are available only for the two bundled examples. The approved request includes the current question, aggregate evidence and up to three previous exchanges for that selection. Changing settings resets the context. Use **Clear chat** to discard the current conversation. Keep personal details out of prompts. Keys stay in server memory until replaced, disconnected or stopped. External services apply their own retention policies.
+- **Privacy** · External explanations are available only for the two bundled examples. The approved request includes the current question, aggregate evidence and up to three previous exchanges for that selection. Changing settings resets the context. Use **Clear chat** to discard the current conversation. Keep personal details out of prompts. External providers apply their own retention policies. The model can quote supported figures, while CMI shows the calculated result separately. Unsupported statements are filtered without discarding a usable explanation.
 
+- **Remember keys** · Select **Remember this key on this computer** in AI settings. On Windows, the current Windows account protects the stored Go or OpenAI profile with DPAPI. On macOS and Linux, the optional `secure-store` extra uses the system Keychain or Secret Service when available. With secure storage unavailable, the key stays in memory. Use **Forget saved key** to remove it. [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) · [System keyring support](https://keyring.readthedocs.io/en/latest/)
 - **Analysis** · Python and DuckDB compute the metrics. The assistant maps requests to a bounded set of operations. A change requires an explicit, single-use approval tied to the current data version.
 - **Request limits** · An optional session cap applies to chat and chart generation together. An explicit `CMI_LIVE_REQUESTS` sets the operator ceiling. Zero disables external generation. With both limits unset the selected provider's own quotas apply. A failed request or exhausted limit leaves the chosen provider in place.
 - **MCP** · Choose a bundled demo, an operator-approved local stdio server, or a Streamable HTTP endpoint in **Integrations**. CMI checks and pins the named read-only tool schema before fetching the four aggregate segment counts in `structuredContent.stock`. HTTP supports an optional bearer token. `cmi-mcp demo` and `cmi-mcp uci` expose read-only `snapshot`, `migration` and `evaluation` tools over stdio. [MCP transport specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)

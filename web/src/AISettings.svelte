@@ -1,5 +1,4 @@
 <script lang="ts">
- import {tick} from 'svelte'
  import Icon from './Icon.svelte'
  import {t,lang,locale,serverText} from './i18n'
 
@@ -10,7 +9,7 @@
 
  let dialog:HTMLDialogElement
  let provider='codex',secret='',model='',effort='',chart='',chartModel=''
- let limit:number|undefined,port=11434
+ let limit:number|undefined,port=11434,remember=false
  let working='',message='',problem='',custom=false,search=''
  let modelLists:Record<string,Model[]>={}
  let loadedAt:Record<string,Date>={}
@@ -26,7 +25,8 @@
  $: info=state.ai
  $: usesKey=provider==='go'||provider==='openai'
  $: remote=usesKey||provider==='codex'
- $: reuse=usesKey&&provider===info.provider&&!!info.api_model&&!secret.trim()
+ $: stored=Boolean(info.saved_models?.[provider])
+ $: reuse=usesKey&&((provider===info.provider&&!!info.api_model)||stored)&&!secret.trim()
  $: blocked=remote&&info.ceiling!=null&&info.used>=info.ceiling
  $: catalog=modelLists[provider]??[]
  $: efforts=catalog.find(m=>m.id===model)?.efforts??levels
@@ -44,13 +44,14 @@
  function select(next:string){
    clear()
    secret='';provider=next;search=''
-   model=next==='codex'?info.codex.model??'':next==='local'?state.local_model??'':next===info.provider?info.api_model??'':''
+   model=next==='codex'?info.codex.model??'':next==='local'?state.local_model??'':next===info.provider?info.api_model??'':info.saved_models?.[next]??''
    custom=!!model&&!modelLists[next]?.some(item=>item.id===model)
    effort=next==='codex'?info.codex.effort??'':''
    chart=next===info.provider&&info.chart==='gemini'?'gemini':next
    chartModel=chart==='gemini'?info.chart_model??'':''
    port=Number(info.port)||11434
    limit=info.limit||undefined
+   remember=!!info.storage
    if(next==='go'&&!modelLists.go)loadModels('go')
  }
  export function open(){
@@ -94,6 +95,16 @@
    effort=''
  }
 
+ async function forget(){
+    if(working)return
+    clear();working='save'
+    try{
+      const result=await api('/api/ai/forget',{provider})
+      clearCatalog('openai')
+      secret='';dialog.close();saved(result)
+    }catch(e:any){problem=e.message}
+    finally{working=''}
+ }
  async function apply(test:boolean){
     if(working||!(test?checkable:valid))return
     clear();working=test?'check':'save'
@@ -105,7 +116,7 @@
       if(!test)data.limit=limit??null
     }
     if(provider==='codex')data.effort=effort
-    if(usesKey)Object.assign(data,credentialFields())
+    if(usesKey)Object.assign(data,credentialFields(),test?{}:{remember})
     if(provider==='local')data.port=port
     try{
       const result=await api(test?'/api/ai/check':'/api/ai/configure',data)
@@ -135,12 +146,17 @@
     <p>{$t('Use the models available to the signed-in Codex client. Automatic follows the client defaults.','Oturum açmış Codex istemcisindeki modelleri kullanın. Otomatik seçim istemcinin varsayılanını izler.')}</p>
    {:else if usesKey}
     <p>{provider==='go'?$t('Choose a model from the live Go catalog. Generation access depends on your subscription, region and workspace permissions.','Güncel Go kataloğundan bir model seçin. Üretim erişimi aboneliğinize, bölgenize ve çalışma alanı izinlerine bağlıdır.'):$t('Use the models available to this API key. Chat requires Responses with structured output.','Bu API anahtarının erişebildiği modelleri kullanın. Sohbet için yapılandırılmış Responses desteği gerekir.')}</p>
-    <label>{$t('API key','API anahtarı')}<input type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder={reuse?$t('Use current in-memory key','Mevcut anahtar bu oturumda kullanılacak'):modelLabel} maxlength="480" bind:value={secret} disabled={!!working} on:input={()=>{if(provider==='openai')clearCatalog('openai');else clear()}}/></label>
+    <label>{$t('API key','API anahtarı')}<input type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder={reuse?(stored?$t('Use the saved key','Kayıtlı anahtarı kullan'):$t('Use current in-memory key','Mevcut anahtar bu oturumda kullanılacak')):modelLabel} maxlength="480" bind:value={secret} disabled={!!working} on:input={()=>{if(provider==='openai')clearCatalog('openai');else clear()}}/></label>
+    {#if info.storage}
+     <label class="remember"><input type="checkbox" bind:checked={remember} disabled={!!working}/>{$t('Remember this key on this computer','Bu anahtarı bu bilgisayarda güvenle sakla')}</label>
+     <p class="note">{info.storage==='dpapi'?$t('Protected by your Windows account.','Windows kullanıcı hesabınızla korunur.'):$t('Stored in your system keychain.','Sistem anahtar kasasında saklanır.')}</p>
+    {:else}<p class="note">{$t('Secure storage is unavailable on this device. This key stays in memory.','Bu cihazda güvenli kasa kullanılamıyor. Anahtar bu oturumun belleğinde kalır.')}</p>{/if}
+    {#if info.storage_error}<p class="note">{$t('CMI could not read the secure store. You can enter a new key.','CMI güvenli kasayı okuyamadı. Yeni anahtar girebilirsiniz.')}</p>{/if}
    {:else if provider==='local'}
     <p>{$t('Connect to an OpenAI-compatible server on this computer. The selected model needs tool calling.','Bu bilgisayarda OpenAI uyumlu bir sunucuya bağlanın. Seçilen model araç çağrılarını desteklemeli.')}</p>
     <label>Port<input type="number" min="1024" max="65535" bind:value={port} disabled={!!working} on:input={()=>clearCatalog('local')}/></label>
    {:else}
-    <p>{$t('Use calculated results and built-in explanations. Disconnecting clears the API key and chat settings for this session.','Hesaplanan sonuçları ve hazır açıklamaları kullanın. Bağlantıyı kapatmak bu oturumun API anahtarını ve sohbet ayarlarını siler.')}</p>
+    <p>{$t('Use calculated results and built-in explanations. This disconnects the chat model. You can remove a saved key from its provider tab.','Hesaplanan sonuçları ve hazır açıklamaları kullanın. Sohbet modeli bağlantısı kapatılır. Kayıtlı anahtarı sağlayıcının sekmesinden silebilirsiniz.')}</p>
    {/if}
    {#if provider!=='rules'}
     <section class="model-picker" aria-label={$t('Chat model','Sohbet modeli')}>
@@ -215,8 +231,8 @@
     {#if blocked}<div class="status">{$t('External requests disabled or operator limit reached.','Dış bağlantılar kapalı veya yönetici sınırı doldu.')}</div>{/if}
     {#if !['demo','uci'].includes(state.run)}<div class="status">{$t('External analysis requires the bundled demo or UCI dataset.','Dış yorum için hazır demo veya UCI örneğini seçin.')}</div>{/if}
    {/if}
-   {#if info.api_model&&provider!=='rules'}
-    <button class="forget" disabled={!!working} on:click={async()=>{select('rules');await tick();apply(false)}}>{$t('Forget saved key','Kayıtlı anahtarı bellekten sil')}</button>
+   {#if usesKey&&(stored||provider===info.provider&&info.api_model)}
+    <button class="forget" disabled={!!working} on:click={forget}>{$t('Forget saved key','Anahtarı sil')}</button>
    {/if}
    {#if working}<div class="status" role="status">{working==='catalog'?$t('Loading model catalog…','Model listesi alınıyor…'):$t('Checking settings…','Ayarlar kontrol ediliyor…')}</div>
    {:else if problem}<div class="status problem" role="alert">{problem}</div>
@@ -224,7 +240,7 @@
   </div>
  </div>
  <div class="foot">
-  <span>{$t('Keys and model settings apply until CMI stops.','Anahtarlar ve model seçimi CMI kapanana kadar geçerli.')}</span>
+  <span>{$t('CMI asks for approval before sending each model request.','CMI her model isteğinden önce onay alır.')}</span>
   <div class="actions">
   {#if provider!=='rules'}<button disabled={!!working||!checkable} on:click={()=>apply(true)}>{$t('Check connection','Bağlantıyı kontrol et')}</button>{/if}
   <button class="primary" disabled={!valid||!!working} on:click={()=>apply(false)}>{provider==='rules'?$t('Disconnect','Bağlantıları kapat'):$t('Use in chat','Sohbette kullan')}</button>
@@ -257,6 +273,7 @@ h3{margin:0;font-size:19px;letter-spacing:-.4px}
 .compact{font-size:12px;min-height:32px;padding:4px 8px}
 label{display:flex;font-weight:550;margin:9px 0}
 input,select{width:100%;font-weight:400}
+.remember{flex-direction:row;align-items:center;gap:7px}.remember input{width:auto;min-height:18px}
 .advanced{margin:9px 0 0;border-top:1px solid var(--line);padding:9px 0}
 .advanced summary{font-size:13px;cursor:pointer;font-weight:600}
 .budget{margin-top:6px}

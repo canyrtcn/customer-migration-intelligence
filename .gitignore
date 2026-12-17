@@ -33,3 +33,7 @@ server.lock
 Thumbs.db
 /CMI_Ozet.md
 .cmi-releases/
+
+# Encrypted device credentials and staging files
+*.dpapi
+.cmi-key-*
