@@ -1,0 +1,186 @@
+# Customer Migration Intelligence
+
+**How many inactive customers returned last month? How many others stopped buying?**
+
+Customer Migration Intelligence (CMI) turns transaction histories into monthly customer segments. Follow movement between segments, compare repeat purchases across cohorts, and test 60-day inactivity forecasts against later purchases. Each dashboard connects the headline number to the customer counts behind it.
+
+[Install with an agent](#install-with-an-agent) · [Türkçe kurulum](#install-with-an-agent) · [Manual setup](#manual-setup) · [Explore the demo](#explore-the-demo) · [Model evaluation](#model-evaluation) · [Bring your own data](#bring-your-own-data)
+
+## What a net change of 188 hides
+
+In the bundled **Online Retail II** example, the inactive group shrank by 188 customers between 1 November and 1 December 2011. The transition matrix shows two flows in opposite directions.
+
+| Movement | Customers | What happened |
+|---|---:|---|
+| Inactive on 1 November | 3,179 | No purchase in the previous 90 days |
+| Became inactive | +229 | Customers in the cooling segment crossed the 90-day threshold |
+| Returned to activity | −417 | 402 moved to active and 15 to highly active |
+| **Inactive on 1 December** | **2,991** | **3,179 + 229 − 417** |
+
+The **reactivation rate was 13.12%** (417 of 3,179). A team tracking only the net change would miss 229 customers who just crossed the inactivity threshold. CMI lets analysts examine that group separately from the returning customers. Measuring whether a campaign caused the returns would require a separate study.
+
+## Install with an agent
+
+Give this prompt to a coding agent with terminal access and permission to read this private repository. The [installation instructions](AGENTS.md) cover missing prerequisites, existing environments, startup, and verification.
+
+```text
+Install and launch Customer Migration Intelligence on this computer.
+Use the current checkout if present. Otherwise use my authorized GitHub access to clone
+https://github.com/canyrtcn/customer-migration-intelligence
+Follow AGENTS.md for my operating system. Install the required dependencies, verify the
+installed app with the bundled demo, and open it. Leave paid services and live AI calls off.
+Tell me what passed and give me the exact commands to start and stop it again.
+```
+
+<details>
+<summary><strong>Türkçe kurulum komutu ve ilk kullanım</strong></summary>
+
+Aşağıdaki metni, bilgisayarınızdaki terminale ve özel depoya erişebilen ajana gönderin.
+
+```text
+Customer Migration Intelligence uygulamasını bu bilgisayara kur ve çalıştır.
+Proje zaten açıksa mevcut klasörü kullan. Yoksa GitHub erişimimle şu depoyu klonla.
+https://github.com/canyrtcn/customer-migration-intelligence
+AGENTS.md dosyasını izle. İşletim sistemime uygun eksik araçları ve bağımlılıkları kur.
+Örnek verilerle kurulumu doğrula ve uygulamayı tarayıcıda aç. Ücretli servisleri veya
+canlı AI çağrılarını etkinleştirme. Test sonucunu, yeniden açma ve kapatma komutlarını yaz.
+```
+
+Sağ üstten **UCI Online Retail II** örneğini seçip onaylayın. **Geçiş matrisi** ekranında 1 Aralık 2011 tarihini açın. D satırında H ve A sütunlarına dönen 15 ve 402 müşteri, toplam 417 geri dönüşü verir. **Kohortlar** bölümünde tekrar alışverişi, **Deneyler** bölümünde tahmin hatalarını inceleyebilirsiniz.
+
+</details>
+
+## Manual setup
+
+The app uses **Python 3.13** and ships with a compiled web interface, a synthetic card portfolio, and aggregate results from Online Retail II. You can explore both examples without a model account, Node.js, or a raw data download.
+
+From a fresh checkout, use [uv](https://docs.astral.sh/uv/getting-started/installation/) to create an isolated environment. [uv can provision Python 3.13](https://docs.astral.sh/uv/concepts/python-versions/) if needed. The first installation may require internet access.
+
+```sh
+git clone https://github.com/canyrtcn/customer-migration-intelligence.git
+cd customer-migration-intelligence
+uv venv --python 3.13 .venv
+uv pip install --no-cache --python .venv .
+uv pip check --python .venv
+```
+
+If you already have the source, start in the project root and skip the clone. For an existing environment or a pip-only installation, follow [AGENTS.md](AGENTS.md).
+
+| Platform | Verify the installation | Start the app |
+|---|---|---|
+| Windows PowerShell | `.\.venv\Scripts\python.exe tests\installed.py` | `.\Start-CMI.cmd` |
+| macOS or Linux | `.venv/bin/python tests/installed.py` | `CMI_HOME="${CMI_HOME:-$PWD/.local}" .venv/bin/python -m cmi.server` |
+
+The app opens in your browser. Keep the terminal open and press **Ctrl+C** to stop the server. If no browser opens, append `--no-browser` to the start command and open the one-time link yourself. Keep that link private.
+
+## Explore the demo
+
+The interface is in Turkish. Select **UCI Online Retail II** in the upper-right data selector, confirm the switch, and choose **1 December 2011**.
+
+| Question | Where to look | What to check |
+|---|---|---|
+| How did the portfolio change? | **Portföy akışı** | Follow a Sankey link. The 191 first observations are counted separately from existing customers. |
+| Where did inactive customers go? | **Geçiş matrisi** | Select D → A. The cell shows 402 people. The denominator stays at 3,179 even after filtering. |
+| When did a cohort buy again? | **Kohortlar** | Of 951 customers first observed in December 2009, 333 purchased in January. Each later month uses the same starting group. |
+| Can we trust the forecast? | **Deneyler** | Compare validation and test errors, then inspect predicted and observed rates within each risk band. |
+| How can others review the result? | **Yönetici raporu** and **BI** | Save a report view, print it, or export the aggregate tables with a manifest. |
+
+### How to read the segments
+
+At each month boundary, CMI uses purchases known before that date. **R** is days since the last purchase, **F** counts distinct purchase invoices in the previous 90 days, and **M** is the net amount over that window, including refunds.
+
+| Code | Segment | Default rule |
+|---|---|---|
+| H | Highly active · Yüksek aktif | R ≤ 45 and both F and M reach their thresholds |
+| A | Active · Aktif | R ≤ 45 and at least one H threshold is missed |
+| C | Cooling · Soğuyan | R is 46–90 days |
+| D | Inactive · Hareketsiz | R > 90 days |
+
+CMI learns the F and M thresholds from active customers at the first complete snapshot and holds them fixed. At the default 75th percentile, the UCI thresholds are **2 invoices** and **£927.35**. Each transition rate uses customers in the starting segment observed at both dates. A gap in coverage is tracked separately from a month with no purchases.
+
+## Model evaluation
+
+CMI chooses models on validation months and evaluates them on later, held-out months. The packaged UCI study starts validation in January 2011 and testing in June 2011. Monthly losses receive equal weight. **Lower is better** in both rows.
+
+| Forecast | Metric | Candidate | Reference selected on validation | Months won |
+|---|---|---:|---:|---:|
+| Next month's segment mix for the same customers | Sum of squared segment-share errors | Calendar-aware transitions · 0.001012 | Unchanged mix · 0.001475 | 6 of 6 |
+| No purchase in the next 60 days | Mean Brier score | RFM+ logistic regression · 0.214915 | Recency alone · 0.243992 | 5 of 5 |
+
+A candidate must beat every baseline on both validation and test averages. It must also beat the selected reference in at least four of six months for segment mix or three of five months for inactivity.
+
+**A useful failure case.** On the synthetic portfolio, RFM+ had a slightly lower average test error than the recency-band baseline, yet won only **two of five** months. CMI flags the result as insufficient evidence. You can inspect this example by switching back to **Sentetik kart**.
+
+<details>
+<summary>Eligibility, time boundaries, and interpretation</summary>
+
+- The segment forecast evaluates the same starting customers one month later. The calendar model accounts for how far each customer's last purchase will age by the next cutoff.
+- The inactivity model covers customers with a purchase in the previous 90 days and at least 30 days of observed history. Training excludes outcomes whose 60-day follow-up was incomplete at fit time.
+- Model evaluation needs at least 21 monthly snapshots and sufficient support. Late records or declared coverage gaps disable forecasting. Experiments on reused test periods are exploratory.
+- A 60-day pause in purchases can be temporary. These results measure performance on one historical period. Revalidate on a later period before changing a retention policy.
+
+See the [snapshot and flow calculations](cmi/analytics.py) and [model selection and scoring](cmi/models.py).
+
+</details>
+
+## Bring your own data
+
+Open **Veri kaynakları** and preview the quality checks before approving an import. For this example use **2024-01-01** as the inclusive start and **2024-07-01** as the exclusive end. The short sample exercises segmentation and includes a refund.
+
+```csv
+event_id,customer,invoice,at,kind,amount,currency,available
+e1,u1,i1,2024-01-02,purchase,120.50,TRY,
+e2,u2,i2,2024-02-16,purchase,80,TRY,
+e3,u1,r1,2024-03-02,refund,-20,TRY,
+e4,u1,i3,2024-05-04,purchase,140,TRY,
+```
+
+<details>
+<summary>File limits, event semantics, SQLite, and REST</summary>
+
+- **Files** · Upload a UTF-8 CSV with a comma or semicolon delimiter, or a single-sheet XLSX without formulas. Files may contain up to 100,000 data rows and 12 MB.
+- **Identity** · Use a unique event ID per row. Line items on a purchase invoice must share a customer and timestamp. Missing customer IDs are excluded. Conflicting event IDs stop the import.
+- **Money** · Use one currency per dataset (GBP, TRY, EUR, or USD). Purchases are positive, refunds negative. Pending, declined, and card-closure events do not count as purchases.
+- **Time** · Use local ISO timestamps without timezone offsets. `available` records when the event became known. Leave it empty to use `at`. Declare gaps in coverage.
+- **SQLite** · Set `CMI_SQLITE` to a database file with a `cmi_events` table or view exposing the same eight fields. The connector opens it read-only.
+- **REST** · Set `CMI_REST` to an HTTPS endpoint or loopback HTTP address. Supply `CMI_REST_TOKEN` via the process environment if required. A single page returns `{"events":[...],"next":null}`. Paginated results need a stable `snapshot` and use `cursor` for subsequent pages. The limits are 50 pages, 12 MB total, and 100,000 events.
+
+See [input validation](cmi/ingest.py) and the [source connectors](cmi/connectors.py).
+
+</details>
+
+## AI and integration boundaries
+
+Try **Analist → `D → A geçiş matrisi` → İşleme git** to open the matching transition. On the synthetic portfolio, try `40 gün yap` to preview a different activity threshold. Approval creates a separate analysis version. **İşlem geçmişi** lets you return to an earlier version.
+
+- **Analysis** · Python and DuckDB compute the metrics. The assistant maps requests to a bounded set of operations. A change requires an explicit, single-use approval tied to the current data version.
+- **Model access** · The default workflow makes no external model calls. Optional chart suggestions use a fixed question. The application limits requests per session. Provider billing and token limits are separate.
+- **MCP** · `cmi-mcp demo` and `cmi-mcp uci` expose read-only `snapshot`, `migration`, and `evaluation` tools over stdio for the packaged examples. The MCP client can retrieve aggregate counts from a configured server.
+- **BI** · The ZIP contains eight CSV tables covering segment definitions, counts, transitions, flows, cohorts, forecasts, actuals, and evaluation. `manifest.json` records the run, policy, row counts, and SHA-256 digests. Import the CSVs into Power BI or another BI tool.
+
+The application serves a single user on loopback. The start commands above use `.local` unless `CMI_HOME` is set. Approved imports and SQLite history persist there without application-level encryption. Use de-identified data and protect the workspace.
+
+**Updates** · The **Güncellemeler** screen checks [private GitHub releases](https://github.com/canyrtcn/customer-migration-intelligence/releases) through an authenticated GitHub CLI. After your approval, the updater verifies the package and activates it on restart. You can switch back to the previous application version.
+
+## Engineering and reproducibility
+
+| Component | Implementation |
+|---|---|
+| Data quality and customer history | [DuckDB and Python](cmi/analytics.py) |
+| Forecast evaluation | [NumPy and scikit-learn](cmi/models.py) |
+| Versioned operations and audit history | [FastAPI](cmi/server.py) and [SQLite](cmi/workspace.py) |
+| Interactive dashboards | [Svelte, TypeScript, and Apache ECharts](web/src) |
+| Agent and BI interfaces | [Assistant](cmi/assistant.py), [MCP](cmi/mcp.py), and [exports](cmi/export.py) |
+
+Run `python -m unittest discover -s tests` with the project environment active. For changes to the web interface, use Node.js 24 and run `npm ci`, `npm run check`, and `npm run build` inside `web/`. See the [verification workflow](.github/workflows/verify.yml) for installed-package and browser checks.
+
+<details>
+<summary>Reproduce the Online Retail II study</summary>
+
+The repository contains [aggregate results](cmi/data/uci.json). To rebuild them, use a separate working copy. Place the original [UCI archive](https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip) at `.local/uci.zip`. From the repository root run `python -m cmi.ingest` and then `python -m cmi.study` with the project environment active.
+
+The importer verifies the archive hash and accounts for 22,523 overlapping rows across two sheets. Generated artifacts stay under `.local/`. Recalculating UCI experiments requires the matching `orders.parquet` in the workspace. Viewing the bundled results requires no raw files.
+
+</details>
+
+**Data credit** · Daqing Chen, [Online Retail II](https://doi.org/10.24432/C5CG6D), UCI Machine Learning Repository, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). CMI filters the source records and distributes derived aggregates, cohorts, and evaluation metrics. [Third-party notices](cmi/THIRD_PARTY.txt).
