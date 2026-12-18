@@ -340,7 +340,10 @@ def create(root,origin,secret):
                         focus,comment=codex_explanation(*args,**ai.codex,**context)
                     else:
                         protocol=ai.go_route() if x.go else None
-                        focus,comment=api_explanation(ai.api,*args,session=sid,protocol=protocol,**context)
+                        disable_thinking=bool(x.go and protocol=='messages' and ai.go_toggle)
+                        effort=(None if disable_thinking else ai.go_effort) if x.go else None
+                        focus,comment=api_explanation(ai.api,*args,session=sid,protocol=protocol,
+                                                      effort=effort,disable_thinking=disable_thinking,**context)
                     check(not sensitive(comment),'Model yorumu denetimi geçemedi')
                     check(ws.current()['run']==x.run,'Sürüm değişti')
                     result['comment']=comment
@@ -469,7 +472,10 @@ def create(root,origin,secret):
             try:
                 if x.provider in ('go','openai'):
                     origin=ai.go_route() if x.provider=='go' else None
-                    answer=api_chart(ai.api,x.topic,session=secrets.token_hex(16),protocol=origin)
+                    disable_thinking=bool(x.provider=='go' and origin=='messages' and ai.go_toggle)
+                    effort=(None if disable_thinking else ai.go_effort) if x.provider=='go' else None
+                    answer=api_chart(ai.api,x.topic,session=secrets.token_hex(16),protocol=origin,
+                                     effort=effort,disable_thinking=disable_thinking)
                     sid=None
                 elif x.provider=='gemini':
                     answer,sid=design(x.provider,x.topic,old,model=ai.chart_model)

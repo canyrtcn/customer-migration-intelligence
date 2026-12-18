@@ -133,7 +133,7 @@ def brief_prompt(report):
     task=json.dumps(payload,ensure_ascii=False)
     instructions=(
         'Draft an operational customer analytics brief in '+language+'. Write for a manager who will act on it. '
-        'Write the visible report immediately with at most two short sentences per section. '
+        'Keep internal reasoning brief and write the visible report immediately with at most two short sentences per section. '
         'Use the supplied aggregate evidence only. Explain the biggest change, how the start and end groups relate, '
         'and what the denominator means. Distinguish observed movements from modeled forecasts. '
         'Give concrete investigations, an owner role for each proposal, a success measure and a holdout comparison '

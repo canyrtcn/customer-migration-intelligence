@@ -32,7 +32,7 @@ def send(url, **options):
     global reports_generated
     if is_report:
         reports_generated+=1
-        assert body['reasoning_effort']=='low' and body['max_tokens']==4096
+        assert body['reasoning_effort']=='low' and body['max_tokens']==16384
         reply=('[summary]\\nDormancy rose for part of the portfolio even as active groups recovered. '
                'Review new dormancy and reactivation together before choosing a retention intervention.\\n'
                '[findings]\\n77 customers became dormant and 82 reactivated. The reactivation rate uses the prior '

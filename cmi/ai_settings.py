@@ -146,7 +146,7 @@ def request_json(url, *, key=None, body=None, transport=None, session=None, time
                 raw=bytearray()
                 for block in response.iter_bytes(8192):
                     raw.extend(block)
-                    check(len(raw)<=262144,'Model yanıtı çok büyük.')
+                    check(len(raw)<=1048576,'Model yanıtı çok büyük.')
         data=json.loads(raw)
         check(isinstance(data,dict),'Beklenmeyen model yanıtı.')
         return data
@@ -160,6 +160,13 @@ def listed_models(result, *, local=False):
     return sorted({item['id'] for item in result.get('data',[])
                    if isinstance(item,dict) and isinstance(item.get('id'),str)
                    and valid_model(item['id'],local)}, key=str.casefold)
+
+
+def preferred_effort(efforts):
+    for level in ('none','minimal','low','medium','high'):
+        if level in efforts:
+            return level
+    return None
 
 
 def go_catalog():
@@ -179,8 +186,14 @@ def go_catalog():
         # Only model names and fixed protocol tags enter UI state.
         if not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9 +.,_()/:-]{1,96}",name):
             name=model
-        effort=(info.get('capabilities') or {}).get('reasoning',{}).get('effort') or []
-        models.append(dict(id=model,name=name,protocol=protocol,low_effort='low' in effort))
+        reasoning=(info.get('capabilities') or {}).get('reasoning') or {}
+        efforts=reasoning.get('effort') or []
+        effort=preferred_effort(efforts)
+        out_limit=(info.get('limit') or {}).get('output')
+        out_limit=out_limit if isinstance(out_limit,int) and out_limit>0 else None
+        models.append(dict(id=model,name=name,protocol=protocol,effort=effort,
+                           low_effort=effort in ('none','minimal','low'),
+                           toggle=bool(reasoning.get('toggle')),output_limit=out_limit))
     check(models,'Sağlayıcının metin modeli listesi boş.')
     return sorted({m['id']:m for m in models}.values(),key=lambda info:info['name'].casefold())
 
@@ -255,7 +268,10 @@ class ModelOutput(NamedTuple):
     partial: bool = False
 
 
-REPORT_TOKENS = 4096
+CHAT_TOKENS = 8192
+REPORT_TOKENS = 16384
+HIGH_REASONING_REPORT_TOKENS = 32768
+LOCAL_REPORT_TOKENS = 8192
 REPORT_TIMEOUT = 150
 INCOMPLETE = 'Sağlayıcı yanıtı tamamlamadı.'
 OUTPUT_LIMIT = 'Model, görünür rapor yazmadan çıktı sınırına ulaştı.'
@@ -275,7 +291,7 @@ def visible_output(result, protocol):
             parts=[p for item in output if item['type']=='message' and item.get('role','assistant')=='assistant'
                    for p in item.get('content',[])]
             check(not any(p['type']=='refusal' for p in parts),'Model bu isteğe yanıt vermedi.')
-            texts=[p['text'] for p in parts if p['type']=='output_text']
+            texts=[p['text'] for p in parts if p.get('type') in ('output_text','text')]
         elif protocol=='messages':
             stop=result.get('stop_reason')
             partial=stop=='max_tokens'
@@ -306,7 +322,7 @@ def provider_output(result, protocol):
     return output.text
 
 
-def responses_payload(url,spec,instructions,task,*,schema=None,session=None,budget=3072,effort=None,timeout=None):
+def responses_payload(url,spec,instructions,task,*,schema=None,session=None,budget=CHAT_TOKENS,effort=None,timeout=None):
     body=dict(model=spec.model,store=False,max_output_tokens=budget,instructions=instructions,input=task)
     if schema is not None:
         body['text']={'format':dict(type='json_schema',name='cmi_result',strict=True,schema=schema)}
@@ -324,24 +340,27 @@ def responses_text(url,spec,instructions,task,*,schema=None,session=None):
     return provider_output(responses_payload(url,spec,instructions,task,schema=schema,session=session),'responses')
 
 
-def go_payload(spec,session,protocol,instructions,task,*,budget=3072,effort=None,timeout=None):
+def go_payload(spec,session,protocol,instructions,task,*,budget=CHAT_TOKENS,effort=None,disable_thinking=False,timeout=None):
     check_go(spec)
     extra={'timeout':timeout} if timeout is not None else {}
     if protocol=='responses':
         return responses_payload(GO_RESPONSES,spec,instructions,task,session=session,budget=budget,effort=effort,**extra),'responses'
     if protocol=='messages':
         body=dict(model=spec.model,max_tokens=budget,system=instructions,messages=[dict(role='user',content=task)])
+        if disable_thinking:
+            body['thinking']={'type':'disabled'}
         return request_json(GO_MESSAGES,key=spec.key,body=body,session=session,**extra),'messages'
     # Go also exposes its text models through the documented Chat Completions translation.
     body=dict(model=spec.model,max_tokens=budget,stream=False,messages=[
         dict(role='system',content=instructions),dict(role='user',content=task)])
-    if effort and protocol=='chat-completions':
+    if effort:
         body['reasoning_effort']=effort
     return request_json(GO_COMPLETIONS,key=spec.key,body=body,session=session,**extra),'chat-completions'
 
 
-def go_text(spec,session,protocol,instructions,task):
-    return provider_output(*go_payload(spec,session,protocol,instructions,task))
+def go_text(spec,session,protocol,instructions,task,*,effort=None,disable_thinking=False):
+    return provider_output(*go_payload(spec,session,protocol,instructions,task,
+                                       effort=effort,disable_thinking=disable_thinking))
 
 
 def unwrap(text):
@@ -356,13 +375,13 @@ def parse_json(text):
         raise PublicError('API yanıtı analiz biçimiyle uyumlu değil.') from None
 
 
-def api_chart(spec,topic,*,session=None,protocol=None):
+def api_chart(spec,topic,*,session=None,protocol=None,effort=None,disable_thinking=False):
     from .assistant import CHART_TASKS
     detail,allowed=CHART_TASKS[topic]
     choices=sorted(allowed)
     instructions='Choose a CMI dashboard chart. Return exactly one of: '+', '.join(choices)+'. No tools.'
     if spec.provider=='go':
-        reply=go_text(spec,session,protocol,instructions,detail)
+        reply=go_text(spec,session,protocol,instructions,detail,effort=effort,disable_thinking=disable_thinking)
         view=unwrap(reply).strip('`"').strip().lower()
         if view not in allowed:
             result=parse_json(reply)
@@ -376,11 +395,12 @@ def api_chart(spec,topic,*,session=None,protocol=None):
     return view
 
 
-def api_explanation(spec,question,facts,focus,*,session=None,protocol=None,scope='',**context):
+def api_explanation(spec,question,facts,focus,*,session=None,protocol=None,scope='',effort=None,disable_thinking=False,**context):
     if spec.provider=='go':
         _,instructions,task=explanation_prompt(question,facts,focus,plain=True,**context)
         instructions='Write the explanatory caption for a CMI dashboard card. '+instructions
-        reply=unwrap(go_text(spec,session,protocol,instructions,task))
+        reply=unwrap(go_text(spec,session,protocol,instructions,task,
+                             effort=effort,disable_thinking=disable_thinking))
         # Older and compatible servers may still return the requested caption in a JSON envelope.
         result=dict(fact=focus,comment=reply)
         if reply.startswith('{'):
@@ -399,15 +419,21 @@ def report_text(ai,instructions,task,session_id):
     """Request a bounded brief; keep complete passages when the provider hits its cap."""
     if ai.provider=='go':
         protocol=ai.go_route()
-        effort='low' if ai.go_low_effort else None
+        disable_thinking=protocol=='messages' and ai.go_toggle
+        effort=None if disable_thinking else ai.go_effort
+        budget=REPORT_TOKENS
+        if not disable_thinking and effort not in ('none','minimal','low'):
+            cap=ai.go_output_limit or HIGH_REASONING_REPORT_TOKENS
+            budget=max(REPORT_TOKENS,min(HIGH_REASONING_REPORT_TOKENS,cap))
         return visible_output(*go_payload(ai.api,session_id,protocol,
                               'Write the narrative fields for a CMI report. '+instructions,task,
-                              budget=REPORT_TOKENS,effort=effort,timeout=REPORT_TIMEOUT))
+                              budget=budget,effort=effort,disable_thinking=disable_thinking,
+                              timeout=REPORT_TIMEOUT))
     if ai.provider=='openai':
         payload=responses_payload(API+'/responses',ai.api,instructions,task,budget=REPORT_TOKENS,timeout=REPORT_TIMEOUT)
         return visible_output(payload,'responses')
     if ai.provider=='local':
-        body=dict(model=ai.model,max_tokens=REPORT_TOKENS,stream=False,messages=[
+        body=dict(model=ai.model,max_tokens=LOCAL_REPORT_TOKENS,stream=False,messages=[
             {'role':'system','content':instructions},{'role':'user','content':task}])
         result=request_json(f'http://127.0.0.1:{ai.port}/v1/chat/completions',body=body,timeout=REPORT_TIMEOUT)
         return visible_output(result,'chat-completions')
@@ -438,7 +464,10 @@ class Session:
         self.chart='codex'
         self.chart_model=''
         self.go_protocol=None
+        self.go_effort=None
         self.go_low_effort=False
+        self.go_toggle=False
+        self.go_output_limit=None
         self.threads={}
         self.port=os.getenv('CMI_LOCAL_PORT')
         self.model=os.getenv('CMI_LOCAL_MODEL') if self.port else None
@@ -525,7 +554,10 @@ class Session:
         self.chart=spec.chart or (spec.provider if spec.provider in REMOTE else 'codex')
         self.chart_model=spec.chart_model
         self.go_protocol=None
+        self.go_effort=None
         self.go_low_effort=False
+        self.go_toggle=False
+        self.go_output_limit=None
         self.threads.clear()
         if spec.provider=='local':
             self.model,self.port=spec.model,spec.port
@@ -539,7 +571,10 @@ class Session:
             model=next((m for m in go_catalog() if m['id']==self.api.model),None)
             if model:
                 self.go_protocol=model['protocol']
+                self.go_effort=model.get('effort')
                 self.go_low_effort=model.get('low_effort',False)
+                self.go_toggle=model.get('toggle',False)
+                self.go_output_limit=model.get('output_limit')
         check(self.go_protocol,'Model Go listesinde yok.')
         return self.go_protocol
 

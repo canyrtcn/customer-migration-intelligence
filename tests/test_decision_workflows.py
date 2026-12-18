@@ -11,7 +11,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
 
-from cmi.ai_settings import GO_COMPLETIONS, GO_MODELS, GO, REPORT_TIMEOUT, ModelOutput, visible_output, provider_output
+from cmi.ai_settings import (GO_COMPLETIONS, GO_MESSAGES, GO_MODELS, GO_RESPONSES, GO,
+                             HIGH_REASONING_REPORT_TOKENS, REPORT_TIMEOUT, REPORT_TOKENS,
+                             ModelOutput, visible_output, provider_output)
 from cmi.credentials import CredentialStore
 from cmi.server import create
 from cmi.reporting import snapshot
@@ -132,7 +134,7 @@ class DecisionWorkflows(TestCase):
                 return {'usage':{period:{'status':'ok','percent':2} for period in ('rolling','weekly','monthly')}}
             self.assertEqual(url,GO_COMPLETIONS)
             self.assertEqual(opts['body']['reasoning_effort'],'low')
-            self.assertEqual(opts['body']['max_tokens'],4096)
+            self.assertEqual(opts['body']['max_tokens'],REPORT_TOKENS)
             self.assertEqual(opts['timeout'],REPORT_TIMEOUT)
             self.assertRegex(opts['session'],r'^[a-f0-9]{32}$')
             calls.append(url)
@@ -151,6 +153,51 @@ class DecisionWorkflows(TestCase):
         self.assertNotIn('Hidden reasoning',res.text)
         self.assertNotIn('unfinished',res.text)
         self.assertIn('limits',info['missing'])
+
+    def test_report_adapts_reasoning_controls_and_budgets_across_go_models(self):
+        cases=[
+            ('gpt-6-luna','responses',dict(reasoning=dict(supported=True,effort=['none','low','high'])),
+             dict(output=128000),GO_RESPONSES,
+             lambda b: b['reasoning']=={'effort':'none'} and b['max_output_tokens']==REPORT_TOKENS,
+             lambda: dict(status='completed',output=[dict(type='message',role='assistant',
+                 content=[dict(type='output_text',text='[summary]\n77 customers became dormant.')])])),
+            ('qwen3.8-max','messages',dict(reasoning=dict(supported=True,toggle=True,effort=['low','xhigh'])),
+             dict(output=131072),GO_MESSAGES,
+             lambda b: b['thinking']=={'type':'disabled'} and b['max_tokens']==REPORT_TOKENS,
+             lambda: dict(stop_reason='end_turn',content=[dict(type='text',
+                 text='[summary]\n77 customers became dormant.')])),
+            ('deepseek-v4-pro','chat-completions',dict(reasoning=dict(supported=True,effort=['high','max'])),
+             dict(output=384000),GO_COMPLETIONS,
+             lambda b: b['reasoning_effort']=='high' and b['max_tokens']==HIGH_REASONING_REPORT_TOKENS,
+             lambda: dict(choices=[dict(finish_reason='stop',message=dict(
+                 content='[summary]\n77 customers became dormant.'))])),
+            ('kimi-k3','chat-completions',dict(reasoning=dict(supported=True,effort=['max'])),
+             dict(output=1048576),GO_COMPLETIONS,
+             lambda b: 'reasoning_effort' not in b and b['max_tokens']==HIGH_REASONING_REPORT_TOKENS,
+             lambda: dict(choices=[dict(finish_reason='stop',message=dict(
+                 content='[summary]\n77 customers became dormant.'))])),
+        ]
+        for rev,(model_id,api_kind,caps,limit,expected_url,check_body,make_reply) in enumerate(cases,1):
+            with self.subTest(model=model_id):
+                self.assertEqual(self.use_go(model=model_id).status_code,200)
+                seen=[]
+                def fake(url,**opts):
+                    if url==GO_MODELS:
+                        return {'data':[dict(id=model_id,name=model_id,type='chat',recommended_api=api_kind,
+                                             modalities=dict(output=['text']),capabilities=caps,limit=limit)]}
+                    if url==GO+'/v1/usage':
+                        return {'usage':{p:{'status':'ok','percent':1} for p in ('rolling','weekly','monthly')}}
+                    self.assertEqual(url,expected_url)
+                    self.assertEqual(opts['timeout'],REPORT_TIMEOUT)
+                    self.assertTrue(check_body(opts['body']),opts['body'])
+                    seen.append(opts['body'])
+                    return make_reply()
+                with patch('cmi.ai_settings.request_json',side_effect=fake):
+                    res=self.client.post('/api/report/generate',json=dict(
+                        run='demo',date='2011-12-01',language='en',revision=rev,consent=True))
+                self.assertEqual(res.status_code,200,res.text)
+                self.assertEqual(len(seen),1)
+                self.assertEqual(res.json()['narrative']['sections']['summary'],'77 customers became dormant.')
 
     def test_range_reports_sum_pairs_and_preserve_endpoint_stocks(self):
         state=self.client.get('/api/state').json()
