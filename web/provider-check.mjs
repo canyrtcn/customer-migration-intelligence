@@ -61,6 +61,12 @@ try{
  const lang=page.getByLabel('Language / Dil')
  await page.goto(await url)
  await page.getByRole('heading',{name:'Portfolio flow'}).waitFor()
+ const barBoxes=await page.locator('.top .bar > button, .top .bar select').evaluateAll(els=>els.map(e=>e.getBoundingClientRect()))
+ assert(barBoxes.length>=4)
+ for(const box of barBoxes){
+   assert(Math.abs(box.top-barBoxes[0].top)<=1,'Top bar controls misaligned vertically')
+   assert(Math.abs(box.bottom-barBoxes[0].bottom)<=1,'Bottom edges of top bar controls misaligned')
+ }
  assert.equal(await lang.inputValue(),'en')
  await click('Newly dormant calculation guide')
  const guide=page.getByRole('dialog',{name:'Newly dormant'})
@@ -77,7 +83,7 @@ try{
    assert.doesNotMatch(await page.locator('main').innerText(),/[şŞğĞİıüÜçÇöÖ]/,name)
  }
  await click('Updates')
- await page.getByText('GitHub Releases · Private repository').waitFor()
+ await page.getByText('GitHub Releases · Pinned repository').waitFor()
  const live=process.env.CMI_CHECK_PRIVATE==='1'
  if(!live)await page.route('**/api/updates/check',route=>route.fulfill({json:{available:false,version:'1.6.0'}}))
  await click('Check for updates')

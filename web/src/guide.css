@@ -1,5 +1,8 @@
 .reading{border-left:3px solid var(--blue);padding:12px 16px;background:var(--wash);color:var(--ink);line-height:1.6}
 .experiment-bar{display:flex;align-items:center;flex-wrap:wrap;gap:12px;justify-content:space-between;padding:14px 0;border-bottom:1px solid var(--line)}
+.top{align-items:flex-end}
+.top .bar{align-items:flex-end}
+.top .bar>button{height:38px;padding-top:0;padding-bottom:0}
 .top .ai-trigger{border-color:#aabbdf;color:var(--blue);font-weight:600}
 .top .ai-trigger:is(:hover,.chosen){background:var(--blue);color:white;border-color:var(--blue)}
 .layout.chat>aside{display:flex;flex-direction:column;overflow:hidden;padding:0;z-index:7;background:white}

@@ -48,7 +48,7 @@ def wheel(ver, extra=None, requires=()):
 
 class Registry:
     def __init__(self):
-        self.repo = dict(private=True, visibility="private", full_name=REPOSITORY, id=REPOSITORY_ID)
+        self.repo = dict(private=False, visibility="public", fork=False, full_name=REPOSITORY, id=REPOSITORY_ID)
         self.release("1.7.0")
         self.downloads = 0
 
@@ -81,10 +81,9 @@ class Releases(unittest.TestCase):
         self.registry = Registry()
         self.u = Updater(self.root / "releases", self.registry)
 
-    def test_no_public_or_renamed_source(self):
+    def test_no_fork_or_renamed_source(self):
         for key, val in [
-            ("private", False),
-            ("visibility", "public"),
+            ("fork", True),
             ("id", 1),
             ("full_name", "other/cmi"),
         ]:

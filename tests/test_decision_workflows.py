@@ -11,7 +11,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
 
-from cmi.ai_settings import GO_COMPLETIONS, GO_MODELS, GO, ModelOutput, visible_output, provider_output
+from cmi.ai_settings import GO_COMPLETIONS, GO_MODELS, GO, REPORT_TIMEOUT, ModelOutput, visible_output, provider_output
 from cmi.credentials import CredentialStore
 from cmi.server import create
 from cmi.reporting import snapshot
@@ -133,6 +133,7 @@ class DecisionWorkflows(TestCase):
             self.assertEqual(url,GO_COMPLETIONS)
             self.assertEqual(opts['body']['reasoning_effort'],'low')
             self.assertEqual(opts['body']['max_tokens'],4096)
+            self.assertEqual(opts['timeout'],REPORT_TIMEOUT)
             self.assertRegex(opts['session'],r'^[a-f0-9]{32}$')
             calls.append(url)
             return dict(choices=[dict(finish_reason='length',message=dict(

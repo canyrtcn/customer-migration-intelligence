@@ -1,4 +1,4 @@
-"""On-demand GitHub Releases updates, limited to the original private repository."""
+"""On-demand GitHub Releases updates, pinned to the original repository."""
 
 import hashlib
 import importlib.metadata
@@ -53,7 +53,7 @@ def github(endpoint="", binary=False):
         raise ValueError("GitHub bağlantısı zaman aşımına uğradı") from None
     if endpoint == "/releases/latest" and result.returncode and b"HTTP 404" in result.stderr:
         return None
-    check(result.returncode == 0, "GitHub bağlantısı ve gh özel depo yetkisini kontrol edin")
+    check(result.returncode == 0, "GitHub bağlantısı ve gh erişimini kontrol edin")
     check(len(result.stdout) <= MAX_ASSET, "GitHub yanıt boyutu aşıldı")
     return result.stdout if binary else json.loads(result.stdout)
 
@@ -61,11 +61,10 @@ def github(endpoint="", binary=False):
 def latest(fetch):
     repo = fetch()
     check(
-        repo.get("private") is True
-        and repo.get("visibility") == "private"
-        and repo.get("full_name") == REPOSITORY
-        and repo.get("id") == REPOSITORY_ID,
-        "Beklenen özel depo doğrulanamadı",
+        repo.get("full_name") == REPOSITORY
+        and repo.get("id") == REPOSITORY_ID
+        and repo.get("fork") is not True,
+        "Beklenen kaynak depo doğrulanamadı",
     )
     release = fetch("/releases/latest")
     if not release:

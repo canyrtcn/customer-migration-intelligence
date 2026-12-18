@@ -110,7 +110,9 @@ const messages:Record<string,string>={
  'API yanıtı tamamlanmadı. Otomatik tekrar yapılmadı.':'Incomplete API response. No automatic retry.',
  'Bu soru için seçili analizde uygun bir bulgu bulunamadı.':'No relevant evidence in the selected analysis.',
  'Sürüm değişti':'The data version changed. Refresh the page.',
- 'Eski sürüm':'This version is stale. Refresh the page.'
+ 'Eski sürüm':'This version is stale. Refresh the page.',
+ 'GitHub bağlantısı ve gh erişimini kontrol edin':'Check your GitHub connection and gh CLI access.',
+ 'Beklenen kaynak depo doğrulanamadı':'Could not verify the pinned source repository.'
 }
 export function serverText(msg:string,language:string){
  if(language==='tr')return msg

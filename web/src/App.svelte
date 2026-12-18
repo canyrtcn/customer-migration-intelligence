@@ -68,7 +68,8 @@ function spark(arr:any[],i:number){
 }
 async function api(path:string,body?:any,raw=false,headers:Record<string,string>={}){
  const opt:RequestInit=body===undefined?{}:{method:'POST',headers:{'x-cmi':'1','Content-Type':raw?'application/octet-stream':'application/json',...headers},body:raw?body:JSON.stringify(body)}
- if(path==='/api/ask'||path==='/api/chart'||path==='/api/report/generate')opt.signal=AbortSignal.timeout(75000)
+ if(path==='/api/report/generate')opt.signal=AbortSignal.timeout(175000)
+ else if(path==='/api/ask'||path==='/api/chart')opt.signal=AbortSignal.timeout(75000)
  else if(path.startsWith('/api/ai/')||path.startsWith('/api/models/'))opt.signal=AbortSignal.timeout(22000)
  else if(path.startsWith('/api/integrations/')||path==='/api/mcp')opt.signal=AbortSignal.timeout(32000)
  let r:Response
@@ -589,7 +590,7 @@ function heat(i:number,j:number,n:number,den:number){
 {:else if view==='updates'}
 {@const info=s.updates}
 <section>
- <div class="eyebrow">{$t("GitHub Releases · Private repository","GitHub Releases · Özel depo")}</div>
+ <div class="eyebrow">{$t("GitHub Releases · Pinned repository","GitHub Releases · Sabitlenen depo")}</div>
  <h2>Customer Migration Intelligence · v{info.running}</h2>
  <p style="overflow-wrap:anywhere"><a class="repo-link" href={'https://github.com/'+info.repo} target="_blank" rel="noopener noreferrer">{info.repo}</a>{#if s.about} · <a class="repo-link" href={s.about.license_url} target="_blank" rel="noopener noreferrer">{s.about.license}</a>{/if}</p>
  <p>{$t("GitHub CLI checks for a stable release only on request. No analysis data is sent.","Yalnızca siz istediğinizde GitHub CLI ile en son kararlı sürüm sorgulanır. Veri ve analitik sonuçlarınız gönderilmez.")}</p>
@@ -615,7 +616,7 @@ function heat(i:number,j:number,n:number,den:number){
  <div class="record"><b>{$t("Previous version · v","Önceki sürüm · v")}{info.previous}</b>
  <button disabled={busy||!info.writable} on:click={()=>updates('rollback')}>{info.running===info.previous?$t("Cancel update","Güncellemeyi iptal et"):$t("Restore previous version","Önceki sürüme dön")}</button></div>
 {/if}
-<p class="fine">{$t("Installation verifies the private repository, version, SHA-256 digest and dependencies. Manage data versions separately in the activity log.","Kurulum özel depoyu, sürümü, SHA-256 özetini ve bağımlılıkları denetler. Değişiklik yalnız uygulamayı etkiler. Veri sürümleri işlem geçmişinden yönetilir.")}</p>
+<p class="fine">{$t("Installation verifies the pinned repository, version, SHA-256 digest and dependencies. Manage data versions separately in the activity log.","Kurulum sabitlenen depoyu, sürümü, SHA-256 özetini ve bağımlılıkları denetler. Değişiklik yalnız uygulamayı etkiler. Veri sürümleri işlem geçmişinden yönetilir.")}</p>
 {:else}
 <h2>{$t("Data versions","Veri sürümleri")}</h2>
 {#each s.runs as r}<div class="record"><b>{tag(r[1])}</b><span>{r[0]}</span><button disabled={busy||r[0]===s.run} on:click={()=>openPlan({kind:'switch',target:r[0]})}>{r[0]===s.run?$t("Current","Etkin"):$t("Restore version","Bu sürüme dön")}</button></div>{/each}

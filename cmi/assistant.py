@@ -153,11 +153,11 @@ def check_codex_login(client,wd,env):
           'ChatGPT oturumu bulunamadı. Terminalde codex login çalıştırın.')
 
 
-def codex_request(client, wd, env, schema, instructions, task, *, model="", effort=""):
+def codex_request(client, wd, env, schema, instructions, task, *, model="", effort="", timeout=55):
     """ChatGPT subscription only. Fail closed on login, tool use or an unusable answer."""
     def run(args, message=''):
         return subprocess.run([client,*args],cwd=wd,env=env,input=message,capture_output=True,
-                              text=True,encoding='utf8',errors='replace',timeout=55)
+                              text=True,encoding='utf8',errors='replace',timeout=timeout)
 
     check_codex_login(client,wd,env)
     root = Path(wd)

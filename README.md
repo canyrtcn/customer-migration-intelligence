@@ -3,7 +3,7 @@
 ![Version 1.6.0](https://img.shields.io/badge/Version-1.6.0-1b7a5e?style=flat-square&labelColor=183032)
 ![Python 3.13](https://img.shields.io/badge/Python-3.13-1b7a5e?style=flat-square&labelColor=183032)
 [![License Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-5c7080?style=flat-square&labelColor=183032)](LICENSE)
-![Windows PowerShell Local](https://img.shields.io/badge/Windows-PowerShell%20%C2%B7%20Local-5c7080?style=flat-square&labelColor=183032)
+![Platforms Windows macOS Linux](https://img.shields.io/badge/Platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-5c7080?style=flat-square&labelColor=183032)
 
 > [!WARNING]
 > **Experimental software under active development.** Segment counts, transitions, cohort rates, 60-day inactivity forecasts, and AI commentary can be incomplete or wrong. Independently verify source transaction records, coverage dates, thresholds, and calculations before any commercial, retention, or customer-policy decision. Never rely on a forecast or AI response alone.
@@ -45,11 +45,11 @@ In a range, the stock chart shows monthly counts and compares the first and last
 
 ## Install with an agent
 
-Give this prompt to a coding agent with terminal access and permission to read this private repository. The [installation instructions](AGENTS.md) cover missing prerequisites, existing environments, startup, and verification.
+Give this prompt to a coding agent with terminal access. The [installation instructions](AGENTS.md) cover missing prerequisites, existing environments, startup, and verification.
 
 ```text
 Install and launch Customer Migration Intelligence on this computer.
-Use the current checkout if present. Otherwise use my authorized GitHub access to clone
+Use the current checkout if present. Otherwise clone
 https://github.com/canyrtcn/customer-migration-intelligence
 Follow AGENTS.md for my operating system. Install the required dependencies, verify the
 installed app with the bundled demo, and open it. Leave paid services and live AI calls off.
@@ -59,11 +59,11 @@ Tell me what passed and give me the exact commands to start and stop it again.
 <details>
 <summary><strong>Türkçe kurulum komutu ve ilk kullanım</strong></summary>
 
-Aşağıdaki metni, bilgisayarınızdaki terminale ve özel depoya erişebilen ajana gönderin.
+Aşağıdaki metni, bilgisayarınızdaki terminale erişebilen ajana gönderin.
 
 ```text
 Customer Migration Intelligence uygulamasını bu bilgisayara kur ve çalıştır.
-Proje zaten açıksa mevcut klasörü kullan. Yoksa GitHub erişimimle şu depoyu klonla.
+Proje zaten açıksa mevcut klasörü kullan. Yoksa şu depoyu klonla:
 https://github.com/canyrtcn/customer-migration-intelligence
 AGENTS.md dosyasını izle. İşletim sistemime uygun eksik araçları ve bağımlılıkları kur.
 Örnek verilerle kurulumu doğrula ve uygulamayı tarayıcıda aç. Ücretli servisleri veya
@@ -197,7 +197,7 @@ Open **AI settings** to choose the response source and chart model. The app star
 
 The application serves a single user on loopback. The start commands above use `.local` unless `CMI_HOME` is set. Approved imports and SQLite history persist there without application-level encryption. Use de-identified data and protect the workspace.
 
-**Updates** · The **Updates** screen checks [private GitHub releases](https://github.com/canyrtcn/customer-migration-intelligence/releases) through an authenticated GitHub CLI. After your approval, the updater verifies the package and activates it on restart. You can switch back to the previous application version.
+**Updates** · The **Updates** screen checks [GitHub releases](https://github.com/canyrtcn/customer-migration-intelligence/releases) pinned to this repository through GitHub CLI. After your approval, the updater verifies the package and activates it on restart. You can switch back to the previous application version.
 
 ## Architecture and safety harness
 

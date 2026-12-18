@@ -94,5 +94,6 @@ class RepositoryHygiene(unittest.TestCase):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
         self.assertIn('> [!WARNING]', readme)
         self.assertIn('Apache--2.0', readme)
+        self.assertIn('Platforms-Windows', readme)
         self.assertIn('docs/cmi-harness.png', readme)
         self.assertTrue((ROOT / 'docs' / 'cmi-harness.png').is_file())

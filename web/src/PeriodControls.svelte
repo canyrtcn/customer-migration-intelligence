@@ -43,6 +43,6 @@
 <style>
 .time-controls{display:flex;gap:7px;align-items:flex-end;flex-wrap:wrap}
 label{gap:3px;margin:0}
-label span{font-size:11px}
-select{font-size:13px;min-height:36px;padding:6px 8px}
+label span{font-size:11px;line-height:1.2}
+select{font-size:13px;height:38px;min-height:38px;padding:0 8px}
 </style>

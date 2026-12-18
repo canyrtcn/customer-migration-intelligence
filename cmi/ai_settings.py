@@ -117,7 +117,7 @@ class Connection(CatalogRequest):
         check((self.provider=='local') == (self.port is not None),'Yerel model portunu kontrol edin.')
 
 
-def request_json(url, *, key=None, body=None, transport=None, session=None):
+def request_json(url, *, key=None, body=None, transport=None, session=None, timeout=None):
     """Fixed destinations only, no redirects, proxy environment, raw errors or retries."""
     if key:
         check(url in {API+'/responses',API+'/models',GO+'/v1/usage',GO_MODELS,GO_RESPONSES,GO_COMPLETIONS,GO_MESSAGES}
@@ -133,9 +133,10 @@ def request_json(url, *, key=None, body=None, transport=None, session=None):
         headers['User-Agent']='CustomerMigrationIntelligence/'+__version__
         if session:headers['x-opencode-session']=session
         if url==GO_MESSAGES:headers['anthropic-version']='2023-06-01'
+    limit = timeout if timeout is not None else (45 if body is not None else 12)
     try:
         with httpx.Client(trust_env=False, follow_redirects=False, transport=transport,
-                          timeout=45 if body is not None else 8) as client:
+                          timeout=httpx.Timeout(limit, connect=min(10, limit))) as client:
             with client.stream('POST' if body is not None else 'GET',url,headers=headers,json=body) as response:
                 errors={401:'API anahtarı reddedildi.',403:'Sağlayıcı erişimi reddetti. Abonelik, bölge ve model izinlerini kontrol edin.',
                         404:'Model bulunamadı. Model kimliğini kontrol edin.',
@@ -255,6 +256,7 @@ class ModelOutput(NamedTuple):
 
 
 REPORT_TOKENS = 4096
+REPORT_TIMEOUT = 150
 INCOMPLETE = 'Sağlayıcı yanıtı tamamlamadı.'
 OUTPUT_LIMIT = 'Model, görünür rapor yazmadan çıktı sınırına ulaştı.'
 
@@ -304,7 +306,7 @@ def provider_output(result, protocol):
     return output.text
 
 
-def responses_payload(url,spec,instructions,task,*,schema=None,session=None,budget=3072,effort=None):
+def responses_payload(url,spec,instructions,task,*,schema=None,session=None,budget=3072,effort=None,timeout=None):
     body=dict(model=spec.model,store=False,max_output_tokens=budget,instructions=instructions,input=task)
     if schema is not None:
         body['text']={'format':dict(type='json_schema',name='cmi_result',strict=True,schema=schema)}
@@ -313,6 +315,8 @@ def responses_payload(url,spec,instructions,task,*,schema=None,session=None,budg
     options=dict(key=spec.key,body=body)
     if session:
         options['session']=session
+    if timeout is not None:
+        options['timeout']=timeout
     return request_json(url,**options)
 
 
@@ -320,19 +324,20 @@ def responses_text(url,spec,instructions,task,*,schema=None,session=None):
     return provider_output(responses_payload(url,spec,instructions,task,schema=schema,session=session),'responses')
 
 
-def go_payload(spec,session,protocol,instructions,task,*,budget=3072,effort=None):
+def go_payload(spec,session,protocol,instructions,task,*,budget=3072,effort=None,timeout=None):
     check_go(spec)
+    extra={'timeout':timeout} if timeout is not None else {}
     if protocol=='responses':
-        return responses_payload(GO_RESPONSES,spec,instructions,task,session=session,budget=budget,effort=effort),'responses'
+        return responses_payload(GO_RESPONSES,spec,instructions,task,session=session,budget=budget,effort=effort,**extra),'responses'
     if protocol=='messages':
         body=dict(model=spec.model,max_tokens=budget,system=instructions,messages=[dict(role='user',content=task)])
-        return request_json(GO_MESSAGES,key=spec.key,body=body,session=session),'messages'
+        return request_json(GO_MESSAGES,key=spec.key,body=body,session=session,**extra),'messages'
     # Go also exposes its text models through the documented Chat Completions translation.
     body=dict(model=spec.model,max_tokens=budget,stream=False,messages=[
         dict(role='system',content=instructions),dict(role='user',content=task)])
     if effort and protocol=='chat-completions':
         body['reasoning_effort']=effort
-    return request_json(GO_COMPLETIONS,key=spec.key,body=body,session=session),'chat-completions'
+    return request_json(GO_COMPLETIONS,key=spec.key,body=body,session=session,**extra),'chat-completions'
 
 
 def go_text(spec,session,protocol,instructions,task):
@@ -397,19 +402,20 @@ def report_text(ai,instructions,task,session_id):
         effort='low' if ai.go_low_effort else None
         return visible_output(*go_payload(ai.api,session_id,protocol,
                               'Write the narrative fields for a CMI report. '+instructions,task,
-                              budget=REPORT_TOKENS,effort=effort))
+                              budget=REPORT_TOKENS,effort=effort,timeout=REPORT_TIMEOUT))
     if ai.provider=='openai':
-        payload=responses_payload(API+'/responses',ai.api,instructions,task,budget=REPORT_TOKENS)
+        payload=responses_payload(API+'/responses',ai.api,instructions,task,budget=REPORT_TOKENS,timeout=REPORT_TIMEOUT)
         return visible_output(payload,'responses')
     if ai.provider=='local':
         body=dict(model=ai.model,max_tokens=REPORT_TOKENS,stream=False,messages=[
             {'role':'system','content':instructions},{'role':'user','content':task}])
-        result=request_json(f'http://127.0.0.1:{ai.port}/v1/chat/completions',body=body)
+        result=request_json(f'http://127.0.0.1:{ai.port}/v1/chat/completions',body=body,timeout=REPORT_TIMEOUT)
         return visible_output(result,'chat-completions')
     schema=dict(type='object',additionalProperties=False,required=['text'],
                 properties={'text':{'type':'string'}})
     with tempfile.TemporaryDirectory() as wd:
-        answer=codex_request(exe('codex'),wd,codex_environment(wd),schema,instructions,task,**ai.codex)
+        answer=codex_request(exe('codex'),wd,codex_environment(wd),schema,instructions,task,
+                             timeout=REPORT_TIMEOUT,**ai.codex)
     check(isinstance(answer,dict) and isinstance(answer.get('text'),str),'Model raporu geçerli metin içermiyor.')
     return ModelOutput(answer['text'])
 
