@@ -26,7 +26,7 @@
  $: defaults=active===45&&percentile===75&&top===10
  $: ai=state.ai
  $: about=state.about??{
-   version:state.updates?.running??'1.6.0',
+   version:state.updates?.running??'1.7.0',
    license:'Apache-2.0',
    author:'canyrtcn',
    author_url:'https://github.com/canyrtcn',

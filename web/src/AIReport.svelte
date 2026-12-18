@@ -40,6 +40,10 @@
     ['return_rate',$t('Reactivation rate','Geri dönüş oranı')]
  ]
  const num=(n:number|null)=>n==null?'—':n.toLocaleString($locale,{maximumFractionDigits:6})
+ const splitLabel=(text:string)=>{
+   const idx=text.indexOf(':')
+   return idx>0&&idx<54?[text.slice(0,idx),text.slice(idx+1).trim()]:['',text]
+ }
  const percent=(n:number|null)=>n==null?'—':new Intl.NumberFormat($locale,{style:'percent',maximumFractionDigits:2}).format(n)
  const methods=(n:string)=>$t(({Oran:'Base rate','R bant':'Recency bands',Stok:'No change',Genel:'Overall distribution',Takvim:'Calendar'} as Record<string,string>)[n]||n,n)
  function providerLabel(value:string){
@@ -153,7 +157,13 @@
     {/if}
     {#each sectionNames as section,i}
      {#if report.narrative.sections[section]}
-      <div class="review-block"><h3>{titles[i]}</h3><p>{report.narrative.sections[section]}</p></div>
+      <div class="review-block" class:structured={section==='findings'||section==='actions'}>
+       <h3>{titles[i]}</h3>
+       {#each report.narrative.sections[section].split('\n\n') as item}
+        {@const [lead,rest]=section==='findings'||section==='actions'?splitLabel(item):['',item]}
+        <p class="review-item">{#if lead}<strong>{lead}:</strong> {/if}{rest}</p>
+       {/each}
+      </div>
      {/if}
     {/each}
     <p class="fine">{$t('Check proposed actions with your team. The charts and tables below are calculated from the selected snapshot.','Önerileri ekibinizle değerlendirin. Aşağıdaki grafik ve tablolar seçili kesitin hesaplanan sonuçlarıdır.')}</p>
@@ -237,10 +247,14 @@
  .brief-metrics strong{display:block;font-size:clamp(22px,3.4vw,42px);letter-spacing:-.05em;margin:6px 0}
  .report-status{background:var(--wash);padding:9px 12px;margin:10px 0}
  .connection{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
- .review{border-left:3px solid var(--blue);background:var(--wash);padding:15px 21px}
+ .review{border-left:3px solid var(--blue);background:var(--wash);padding:18px 22px}
  .section-title span{color:var(--muted);font-size:13px}
- .review-block h3{font-size:15px;margin:10px 0 2px}
- .review-block p{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px}
+ .review-block{margin:14px 0 0;padding-top:12px;border-top:1px solid #d7e2fb}
+ .review-block:first-of-type{margin-top:8px;padding-top:8px;border-top:0}
+ .review-block h3{font-size:15px;color:var(--blue);margin:0 0 8px;letter-spacing:-.1px}
+ .review-item{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 9px;line-height:1.62;color:var(--ink);max-width:86ch}
+ .review-block.structured .review-item{background:white;border:1px solid #dce5fa;border-left:3px solid #6b8ee5;border-radius:4px;padding:9px 12px;margin:0 0 8px}
+ .review-item strong{color:var(--ink);font-weight:650}
  .charts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:20px;margin:20px 0}
  .charts section{border:1px solid var(--line);padding:15px 15px 17px;margin-bottom:0}
  .charts h2,.section-title h2{font-size:20px;margin:0 0 5px}

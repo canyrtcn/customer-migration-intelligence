@@ -85,7 +85,7 @@ try{
  await click('Updates')
  await page.getByText('GitHub Releases · Pinned repository').waitFor()
  const live=process.env.CMI_CHECK_PRIVATE==='1'
- if(!live)await page.route('**/api/updates/check',route=>route.fulfill({json:{available:false,version:'1.6.0'}}))
+ if(!live)await page.route('**/api/updates/check',route=>route.fulfill({json:{available:false,version:'1.7.0'}}))
  await click('Check for updates')
  await page.getByText('The app is up to date.').waitFor({timeout:25000})
  await click('Cohorts')

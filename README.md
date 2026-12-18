@@ -1,6 +1,6 @@
 # Customer Migration Intelligence
 
-![Version 1.6.0](https://img.shields.io/badge/Version-1.6.0-1b7a5e?style=flat-square&labelColor=183032)
+![Version 1.7.0](https://img.shields.io/badge/Version-1.7.0-1b7a5e?style=flat-square&labelColor=183032)
 ![Python 3.13](https://img.shields.io/badge/Python-3.13-1b7a5e?style=flat-square&labelColor=183032)
 [![License Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-5c7080?style=flat-square&labelColor=183032)](LICENSE)
 ![Platforms Windows macOS Linux](https://img.shields.io/badge/Platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-5c7080?style=flat-square&labelColor=183032)

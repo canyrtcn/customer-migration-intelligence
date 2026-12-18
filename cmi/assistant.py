@@ -218,12 +218,44 @@ def explanation_prompt(question, facts, focus, *, language='tr', history=(), pla
 # Match the figures that can be attributed to calculated evidence. Percentages and
 # counts are distinct, including when the percent sign is prefixed in Turkish.
 FIGURE = re.compile(r'(?<![\w.])(?:%\s*)?[+\-−]?\d+(?:[.,]\d+)*(?:\s*%)?')
-SENTENCE = re.compile(r'(?<=[.!?])\s+(?=[A-ZÇĞİÖŞÜ"“])')
+SENTENCE = re.compile(r'(?<=[.!?])\s+(?=[A-ZÇĞİÖŞÜ0-9%"“])')
+GROUPED_INT = re.compile(r'^-?[1-9]\d{0,2}(?:[.,]\d{3})+$')
+
+
+def _canonical_number(raw):
+    is_pct = '%' in raw
+    body = raw.replace(' ', '').replace('−', '-').strip('+').strip('%')
+    if '.' in body and ',' in body:
+        dec = '.' if body.rfind('.') > body.rfind(',') else ','
+        thou = ',' if dec == '.' else '.'
+        body = body.replace(thou, '').replace(dec, '.')
+    else:
+        body = body.replace(',', '.')
+    if '.' in body:
+        body = body.rstrip('0').rstrip('.')
+    if body == '-0':
+        body = '0'
+    return body + ('%' if is_pct else '')
 
 
 def figures(text):
-    return {s.group().replace(' ','').replace('−','-').strip('+').strip('%').replace(',','.')
-            +( '%' if '%' in s.group() else '') for s in FIGURE.finditer(text)}
+    return {_canonical_number(s.group()) for s in FIGURE.finditer(text)}
+
+
+def _sentence_grounded(sentence, allowed):
+    for s in FIGURE.finditer(sentence):
+        raw = s.group()
+        canon = _canonical_number(raw)
+        if canon in allowed:
+            continue
+        is_pct = '%' in raw
+        body = raw.replace(' ', '').replace('−', '-').strip('+').strip('%')
+        if not is_pct and GROUPED_INT.fullmatch(body):
+            ungrouped = body.replace('.', '').replace(',', '')
+            if ungrouped in allowed:
+                continue
+        return False
+    return True
 
 
 def clean_comment(text,evidence,*,secret='',limit=3200):
@@ -231,7 +263,7 @@ def clean_comment(text,evidence,*,secret='',limit=3200):
     check(isinstance(text,str),'Model yorumu denetimi geçemedi')
     text=unicodedata.normalize('NFKC',text[:24000])
     text=re.sub(r'<(?:think|analysis)>[\s\S]*?</(?:think|analysis)>','',text,flags=re.I)
-    text=re.sub(r'(?m)^[ \t]*(?:#{1,6}\s+|[-*•]\s+|\d{1,2}[.)]\s+)','',text)
+    text=re.sub(r'(?im)^[ \t]*(?:(?:öncelik|adım|madde|priority|step)\s+\d{1,2}\s*[:.)\-–—]\s*|#{1,6}\s+|[-*•]\s+|\d{1,2}[.)]\s+)','',text)
     text=re.sub(r'[*\x60]{1,3}(?=\S)|(?<=\S)[*\x60]{1,3}','',text)
     allowed=figures(evidence)
     blocks=[]
@@ -240,7 +272,7 @@ def clean_comment(text,evidence,*,secret='',limit=3200):
         for sentence in SENTENCE.split(line.strip()):
             if not sentence or (secret and secret in sentence) or private(sentence) or '<' in sentence or '>' in sentence:
                 continue
-            if figures(sentence)-allowed:
+            if not _sentence_grounded(sentence,allowed):
                 continue
             accepted.append(sentence)
         if accepted:

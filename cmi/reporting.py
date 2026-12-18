@@ -123,29 +123,150 @@ def snapshot(data,run,at,language,*,mode='month',start=None):
                 active_days=policy['active'],dormant_days=90)
 
 
+def _pct_text(rate, turkish):
+    if rate is None:
+        return None
+    one = f'{rate * 100:.1f}%'
+    two = f'{rate * 100:.2f}%'
+    if turkish:
+        return dict(pct='%' + one[:-1].replace('.', ','), pct_exact='%' + two[:-1].replace('.', ','))
+    return dict(pct=one, pct_exact=two)
+
+
 def brief_prompt(report):
-    language='Turkish' if report['language']=='tr' else 'English'
-    payload={k:v for k,v in report.items() if k not in ('run','language','actions','trend','flow')}
-    # Capture the actual signed counts and percentage strings to ground quotations.
-    if report['metrics']['return_rate'] is not None:
-        pct=f"{report['metrics']['return_rate']:.2%}"
-        payload['return_rate_percent']=pct.replace('.',',') if language=='Turkish' else pct
-    task=json.dumps(payload,ensure_ascii=False)
-    instructions=(
-        'Draft an operational customer analytics brief in '+language+'. Write for a manager who will act on it. '
-        'Keep internal reasoning brief and write the visible report immediately with at most two short sentences per section. '
-        'Use the supplied aggregate evidence only. Explain the biggest change, how the start and end groups relate, '
-        'and what the denominator means. Distinguish observed movements from modeled forecasts. '
-        'Give concrete investigations, an owner role for each proposal, a success measure and a holdout comparison '
-        'when suggesting an intervention. Assess missing coverage, small samples and experiment maturity when applicable. '
-        'Do not claim a cause, uplift, revenue or achieved outcome. Quote figures only when present in the evidence. '
-        'For a range, totals count adjacent monthly transitions and a person may be counted on more than one transition. '
-        'Segment change compares the first and last covered snapshots. Do not describe those differences as individual paths. '
-        'Use short paragraphs. Separate sections using these exact headings on their own lines: '
-        '[summary], [findings], [actions], [limits]. Write a useful paragraph under every heading. '
+    turkish = report['language'] == 'tr'
+    language = 'Turkish' if turkish else 'English'
+    groups = GROUPS[report['language']]
+    payload = {k: v for k, v in report.items() if k not in ('run', 'language', 'actions', 'trend', 'flow')}
+    payload['inactivity_forecast_days'] = 60
+
+    # Pre-compute deterministic executive analytics so the model interprets real signals without doing arithmetic.
+    metrics = report['metrics']
+    if metrics['return_rate'] is not None:
+        fmt = _pct_text(metrics['return_rate'], turkish)
+        payload['return_rate_percent'] = fmt['pct_exact']
+        payload['return_rate_short'] = fmt['pct']
+
+    total = metrics['customers']
+    segs = report['segments']
+    if total:
+        shares = []
+        for s in segs:
+            sh = _pct_text(s['current'] / total, turkish) if s['current'] is not None else None
+            shares.append(dict(group=s['group'], current=s['current'], previous=s['previous'],
+                               change=s['change'], share=sh['pct'] if sh else None))
+        active_now = (segs[0]['current'] or 0) + (segs[1]['current'] or 0)
+        at_risk_now = (segs[2]['current'] or 0) + (segs[3]['current'] or 0)
+        active_prev = ((segs[0]['previous'] or 0) + (segs[1]['previous'] or 0)
+                       if segs[0]['previous'] is not None and segs[1]['previous'] is not None else None)
+        payload['portfolio_balance'] = dict(
+            total_customers=total,
+            active_combined=active_now,
+            active_share=_pct_text(active_now / total, turkish)['pct'],
+            active_change=active_now - active_prev if active_prev is not None else None,
+            cooling_and_dormant=at_risk_now,
+            cooling_and_dormant_share=_pct_text(at_risk_now / total, turkish)['pct'],
+            segments=shares,
+        )
+
+    mat = report['matrix']
+    if mat:
+        row_sums = [sum(r) for r in mat]
+        paired = sum(row_sums)
+        stayed = sum(mat[i][i] for i in range(4))
+        upgraded = sum(mat[i][j] for i in range(4) for j in range(i))
+        downgraded = sum(mat[i][j] for i in range(4) for j in range(i + 1, 4))
+        cooling_inflow = mat[0][2] + mat[1][2]
+        cooling_recovered = mat[2][0] + mat[2][1]
+        active_matched = row_sums[0] + row_sums[1]
+        flows = [
+            dict(from_group=groups[i], to_group=groups[j], customers=mat[i][j],
+                 rate=_pct_text(mat[i][j] / row_sums[i], turkish)['pct'] if row_sums[i] else None)
+            for i in range(4) for j in range(4) if i != j and mat[i][j] > 0
+        ]
+        flows.sort(key=lambda item: item['customers'], reverse=True)
+        payload['movement_analysis'] = dict(
+            paired_total=paired,
+            stayed_same=stayed,
+            stayed_share=_pct_text(stayed / paired, turkish)['pct'] if paired else None,
+            upgraded_total=upgraded,
+            upgraded_share=_pct_text(upgraded / paired, turkish)['pct'] if paired else None,
+            downgraded_total=downgraded,
+            downgraded_share=_pct_text(downgraded / paired, turkish)['pct'] if paired else None,
+            net_direction=upgraded - downgraded,
+            cooling_inflow_from_active=cooling_inflow,
+            cooling_inflow_share_of_active=_pct_text(cooling_inflow / active_matched, turkish)['pct'] if active_matched else None,
+            highly_active_to_cooling=mat[0][2],
+            highly_active_to_cooling_rate=_pct_text(mat[0][2] / row_sums[0], turkish)['pct'] if row_sums[0] else None,
+            active_to_cooling=mat[1][2],
+            active_to_cooling_rate=_pct_text(mat[1][2] / row_sums[1], turkish)['pct'] if row_sums[1] else None,
+            cooling_matched=row_sums[2],
+            cooling_to_dormant=mat[2][3],
+            cooling_to_dormant_rate=_pct_text(mat[2][3] / row_sums[2], turkish)['pct'] if row_sums[2] else None,
+            cooling_recovered=cooling_recovered,
+            cooling_recovery_rate=_pct_text(cooling_recovered / row_sums[2], turkish)['pct'] if row_sums[2] else None,
+            highly_active_retained=mat[0][0],
+            highly_active_retention_rate=_pct_text(mat[0][0] / row_sums[0], turkish)['pct'] if row_sums[0] else None,
+            active_upgraded_to_highly_active=mat[1][0],
+            active_upgrade_rate=_pct_text(mat[1][0] / row_sums[1], turkish)['pct'] if row_sums[1] else None,
+            dormant_matched=row_sums[3],
+            dormant_stayed=mat[3][3],
+            dormant_stayed_rate=_pct_text(mat[3][3] / row_sums[3], turkish)['pct'] if row_sums[3] else None,
+            reactivated_to_active=mat[3][1],
+            reactivated_to_highly_active=mat[3][0],
+            dormancy_net_flow=(metrics['entering_d'] or 0) - (metrics['reactivated'] or 0),
+            largest_movements=flows[:5],
+        )
+
+    if report['evaluation']:
+        payload['evaluation_summary'] = [
+            dict(
+                task=ev['task'],
+                candidate=ev['candidate'],
+                reference=ev['reference'],
+                ready=ev['ready'],
+                passed=ev['passed'],
+                wins=ev['wins'],
+                months=ev['months'],
+                candidate_loss=round(ev['candidate_loss'], 4) if ev['candidate_loss'] is not None else None,
+                reference_loss=round(ev['reference_loss'], 4) if ev['reference_loss'] is not None else None,
+            )
+            for ev in report['evaluation']
+        ]
+
+    task = json.dumps(payload, ensure_ascii=False)
+    style = (
+        'Write in fluent, plain, idiomatic Turkish for a business manager using formal plural address (siz dili: inceleyin, odaklanın, ölçün). '
+        'Avoid English borrowings like "brief", "snapshot", "holdout\'lu", "upgrade", "downgrade"; '
+        'use natural Turkish expressions such as "rapor", "kesit", "kontrol gruplu", "iyileşme", "gerileme", "soğuma riski", "geri kazanım". '
+        'Never open with meta-phrases like "Bu rapor ... özetler" or "Bu brief ...". '
+        if turkish else
+        'Write in clear, natural, plain executive English for a business manager. '
+        'Never open with meta-phrases like "This brief summarizes...". '
+    )
+    instructions = (
+        'You are a senior customer retention analyst preparing a clear, high-value decision report in ' + language + '. '
+        + style +
+        'Keep internal reasoning brief and write all four visible sections directly. '
+        'Do not merely recite raw table numbers; explain what the movements mean for portfolio health, '
+        'what risk is building under the surface, and what concrete decision the team should make next. '
+        'Use ONLY figures present in the supplied JSON evidence. Never invent numbers, timeframes (such as "2 weeks"), revenue or causal claims. '
+        'Distinguish observed customer movements from modeled forecasts. '
+        'For a multi-month range, note that movement totals sum adjacent monthly transitions so a customer may appear more than once, '
+        'while segment changes compare the first and last covered snapshots. '
+        'Format using ONLY these exact headings on their own lines, with clean short paragraphs (one clear idea per line, no markdown bullets, asterisks, or backticks): '
+        '[summary] — 2 to 3 clear sentences giving the headline business takeaway: contrast the net change with gross flows '
+        '(e.g., downward vs upward movement and the early-warning cooling inflow). '
+        '[findings] — 3 to 4 separate short paragraphs, each opening with a clear plain label followed by a colon '
+        '(covering portfolio balance, early-warning churn/cooling pipeline, reactivation and upward mobility, and forecast model readiness when available). '
+        '[actions] — 3 separate concrete, prioritized actions, each opening with a clear plain descriptive label followed by a colon '
+        '(do not number labels like "Priority 1" or "Öncelik 2"); '
+        'state the target segment and size, the concrete intervention, the suggested owner team, and how to test incrementally with a control group. '
+        '[limits] — 2 to 3 clear sentences covering why observed movements do not prove causation, data quality (late events, coverage gaps, unclassified records) and sample size, '
+        'and whether the 60-day inactivity and next-month distribution forecast models met test criteria or remain exploratory. '
         'No code, tools, markup, links or personal information.'
     )
-    return instructions,task
+    return instructions, task
 
 
 def read_brief(text, evidence, *, secret='', partial=False):

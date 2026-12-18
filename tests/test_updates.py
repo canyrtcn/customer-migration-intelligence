@@ -49,7 +49,7 @@ def wheel(ver, extra=None, requires=()):
 class Registry:
     def __init__(self):
         self.repo = dict(private=False, visibility="public", fork=False, full_name=REPOSITORY, id=REPOSITORY_ID)
-        self.release("1.7.0")
+        self.release("1.8.0")
         self.downloads = 0
 
     def release(self, v, extra=None, requires=()):
@@ -136,7 +136,7 @@ class Releases(unittest.TestCase):
 
     def test_invalid_layout(self):
         for name in ["cmi/../../outside.py", "intruder.pth", "cmi/Features./a.py", "cmi\\evil.py"]:
-            self.registry.release("1.7.0", name)
+            self.registry.release("1.8.0", name)
             with self.assertRaises(ValueError):
                 self.u.install(self.u.inspect()["token"])
         self.assertIsNone(state(self.u.store)["current"])
@@ -147,11 +147,11 @@ class Releases(unittest.TestCase):
         self.assertEqual(self.registry.downloads, 0)
         info = self.u.install(plan["token"])
         self.assertEqual(info["running"], BASE)
-        self.assertEqual(info["target"], "1.7.0")
-        self.assertEqual(resolve(self.u.store, state(self.u.store)["current"])[0], "1.7.0")
+        self.assertEqual(info["target"], "1.8.0")
+        self.assertEqual(resolve(self.u.store, state(self.u.store)["current"])[0], "1.8.0")
         with self.assertRaises(ValueError):
             self.u.rollback("1.1.9")
-        self.assertEqual(self.u.rollback("1.7.0")["target"], BASE)
+        self.assertEqual(self.u.rollback("1.8.0")["target"], BASE)
 
     def test_corrupt_install(self):
         self.u.install(self.u.inspect()["token"])
@@ -162,17 +162,17 @@ class Releases(unittest.TestCase):
 
     def test_optional_extra_allowed_while_changed_core_dep_rejected(self):
         self.registry.release(
-            "1.7.0",
+            "1.8.0",
             requires=("keyring>=25,<26 ; sys_platform != 'win32' and extra == 'secure-store'",),
         )
         info = self.u.install(self.u.inspect()["token"])
-        self.assertEqual(info["target"], "1.7.0")
-        self.u.rollback("1.7.0")
+        self.assertEqual(info["target"], "1.8.0")
+        self.u.rollback("1.8.0")
         for bad in (
             "keyring>=25,<26 ; extra == 'secure-store' or sys_platform == 'win32'",
             "nonexistent-pkg==1.0.0",
         ):
-            self.registry.release("1.8.0", requires=(bad,))
+            self.registry.release("1.9.0", requires=(bad,))
             with self.assertRaises(ValueError):
                 self.u.install(self.u.inspect()["token"])
 
@@ -188,10 +188,10 @@ class Releases(unittest.TestCase):
             self.assertEqual(c.post(path + "install", json={"url": "other"}).status_code, 422)
             token = c.post(path + "check").json()["token"]
             self.assertEqual(
-                c.post(path + "install", json={"token": token}).json()["target"], "1.7.0"
+                c.post(path + "install", json={"token": token}).json()["target"], "1.8.0"
             )
             self.assertEqual(
-                c.post(path + "rollback", json={"target": "1.7.0"}).json()["target"], BASE
+                c.post(path + "rollback", json={"target": "1.8.0"}).json()["target"], BASE
             )
             self.assertEqual(c.get("/api/state").json()["run"], "demo")
 

@@ -274,6 +274,38 @@ class DecisionWorkflows(TestCase):
         self.assertEqual(self.client.get('/api/state').json()['run'],'demo')
         self.assertNotIn('not imported',staged.text)
 
+    def test_brief_prompt_enriches_diagnostics_and_grounding_accepts_turkish_formatting(self):
+        from cmi.reporting import brief_prompt, read_brief
+        data=self.client.get('/api/state').json()['data']
+        ev=snapshot(data,'demo','2011-12-01','tr')
+        instructions,task=brief_prompt(ev)
+        payload=json.loads(task)
+        self.assertEqual(payload['inactivity_forecast_days'],60)
+        self.assertEqual(payload['portfolio_balance']['active_combined'],395)
+        self.assertEqual(payload['movement_analysis']['cooling_inflow_from_active'],97)
+        self.assertEqual(payload['movement_analysis']['cooling_to_dormant'],77)
+        self.assertEqual(payload['movement_analysis']['net_direction'],-35)
+        self.assertIn('siz dili',instructions)
+        # Verify thousands separators, short % rounding, and 60-day window pass grounding while fake numbers drop.
+        uci=self.client.get('/api/state').json()['runs']
+        self.assertTrue(any(r[0]=='uci' for r in uci))
+        raw=('[summary]\nGeri dönüş oranı %49,7 oldu. Aktiften soğumaya 97 müşteri geçti.\n'
+             '[findings]\nSahte sayı 88888 elenmelidir. Soğuyanların %52,4 kadarı hareketsizliğe düştü.\n'
+             '[limits]\n60 günlük hareketsizlik modeli 5 ayda 2 kez kazandı ve keşifsel kalmalıdır.')
+        parsed=read_brief(raw,task)
+        self.assertEqual(set(parsed),{'summary','findings','limits'})
+        self.assertIn('%49,7',parsed['summary'])
+        self.assertIn('97',parsed['summary'])
+        self.assertNotIn('88888',parsed['findings'])
+        self.assertIn('%52,4',parsed['findings'])
+        self.assertIn('60 günlük',parsed['limits'])
+        # Also test thousands grouping (e.g., 3.179 matching 3179) and ordinal action prefixes ("Öncelik 2:").
+        uci_brief=read_brief('[summary]\nÖnceki ayda 3.179 hareketsiz müşteri vardı.\n'
+                             '[actions]\nÖncelik 2: Hareketsiz havuz: 3.179 kişilik kitleye kontrol gruplu test yapın.',
+                             '{"d":3179}')
+        self.assertIn('3.179',uci_brief['summary'])
+        self.assertIn('Hareketsiz havuz: 3.179',uci_brief['actions'])
+
     def test_excel_sheet_selection_preserves_formula_boundary(self):
         w=Workbook()
         w.active.title='Cover sheet'
